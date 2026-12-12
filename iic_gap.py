@@ -191,6 +191,51 @@ def waterfall(g):
     return fig
 
 
+def allocated_well_delivery(wells, gap):
+    """Allocate shared MF/CPS delivery to wells without double counting.
+    Proportional to agreed target within manifold and MF rate within CPS.
+    These are diagnostic allocations, not approved per-reservoir IICs.
+    """
+    w=wells.copy()
+    keys=['System','Facility Manifold']
+    w['Well Gap mbd']=np.maximum(0,w.RMT_OE-w.WELL_CAPACITY)
+    limits=gap.rename(columns={'CPS':'System','Manifold':'Facility Manifold'})
+    w=w.merge(limits[keys+['MF_RATE','CPS_RATE']],on=keys,how='left',validate='many_to_one')
+    w['MF allocation']=w['MF_RATE']*w['AGREED_TARGET']/w.groupby(keys)['AGREED_TARGET'].transform('sum').replace(0,np.nan)
+    w['MF allocation']=w['MF allocation'].fillna(0)
+    w['CPS allocation']=w['MF allocation']*w['CPS_RATE']/w.groupby('System')['MF allocation'].transform('sum').replace(0,np.nan)
+    w['CPS allocation']=w['CPS allocation'].fillna(0)
+    return w
+
+def reservoir_stages(wells):
+    return [float(wells.RMT_OE.sum()),float(wells.AGREED_TARGET.sum()),
+            float(wells['MF allocation'].sum()),float(wells['CPS allocation'].sum()),
+            float(wells['CPS allocation'].sum())]
+
+def colored_treemap(wells,grouping,metric,threshold,area_basis,font,size):
+    w=wells.copy()
+    w['Gap mbd']=np.maximum(0,w.RMT_OE-w.WELL_CAPACITY)
+    w['Agreed gap mbd']=np.maximum(0,w.RMT_OE-w.AGREED_TARGET)
+    w['Gap %']=np.where(w.RMT_OE>0,100*w['Gap mbd']/w.RMT_OE,0)
+    w['Shortfall']=w[metric]
+    w['Severity']=np.select([w.Shortfall>=threshold,w.Shortfall>0],['High gap','Moderate gap'],default='No gap')
+    w['Area']=np.maximum(w[area_basis],0.01)
+    if grouping=='CPS → Reservoir → Well':path=['System','Reservoir','Well']
+    elif grouping=='Reservoir → CPS → Well':path=['Reservoir','System','Well']
+    else:path=['Reservoir','Well']
+    # Build unique leaf identity even where well identifiers repeat across systems.
+    w=w.groupby(path,as_index=False).agg({'Area':'sum','Shortfall':'sum','RMT_OE':'sum','WELL_CAPACITY':'sum','AGREED_TARGET':'sum'})
+    w['Severity']=np.select([w.Shortfall>=threshold,w.Shortfall>0],['High gap','Moderate gap'],default='No gap')
+    # Plotly's categorical color at leaves is kept; parents use mixed coloring.
+    colors={'No gap':'#C8F7D0','Moderate gap':'#BBDFF7','High gap':'#FFA599'}
+    fig=px.treemap(w,path=[px.Constant('IIC')]+path,values='Area',color='Severity',
+                   color_discrete_map=colors,custom_data=['Shortfall','RMT_OE','WELL_CAPACITY','AGREED_TARGET'])
+    fig.update_traces(textinfo='label',textfont={'size':size},
+        hovertemplate='<b>%{label}</b><br>Area: %{value:,.1f} mbd<br>Gap: %{customdata[0]:,.1f} mbd<br>RMT+OE: %{customdata[1]:,.1f} mbd<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Agreed: %{customdata[3]:,.1f} mbd<extra></extra>',
+        marker={'line':{'width':1.5,'color':'white'}})
+    fig.update_layout(template='plotly_white',height=950,margin=dict(t=30,l=5,r=5,b=5),font={'family':font,'size':size})
+    return fig,w
+
 def make_flying_bricks(stages, title, font='Arial', palette='Ocean', font_size=13):
     colors=PALETTES[palette]
     changes=[stages[0]]+[stages[i]-stages[i-1] for i in range(1,4)]+[stages[4]]
@@ -282,7 +327,7 @@ g=build_gap(filtered,caps);t=totals(g)
 if reservoirs or systems or mfs:st.warning('Filters show the selected wells against full facility limits. For true facility bottlenecks and full IIC totals, clear all filters.')
 if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():st.warning('Missing facility capacity limits detected. Those constraints are treated as unbounded; review the editable inputs.')
 for col,(name,value) in zip(st.columns(5),[('RMT + OE',t['RMT_OE']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('After manifold',t['MF_RATE']),('Final IIC',t['IIC'])]):col.metric(name,f'{value:,.1f} mbd')
-tab1,tab2,tab3,tab4,tab5=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap'])
+tab1,tab2,tab3,tab4,tab5,tab6=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap','🟩 Well Treemap'])
 with tab1:
     st.subheader('Capacity Gap TABLE')
     st.caption('Grouped CPS rows, negative constraint values and traffic-light colours. Download Excel for merged headers and cells.')
@@ -294,7 +339,7 @@ with tab1:
     st.caption('CPS capacity, CPS injection and CPS gap values appear once per CPS, not on every manifold row. Gaps are negative; zero means no shortfall.')
 with tab2:
     st.subheader('Flying Bricks by system or manifold')
-    level=st.radio('Display Flying Bricks for',['All IIC','CPS','Manifold'],horizontal=True,key='brick_level')
+    level=st.radio('Display Flying Bricks for',['All IIC','CPS','Manifold','Reservoir'],horizontal=True,key='brick_level')
     if level=='All IIC':
         brick_g=g
         title='Flying Bricks | All selected IIC'
@@ -304,6 +349,15 @@ with tab2:
         brick_g=g[g.CPS==cps_choice]
         title=f'Flying Bricks | {cps_choice}'
         allocated=float(brick_g.IIC.iloc[0])
+    elif level=='Reservoir':
+        reservoir_choice=st.selectbox('Choose reservoir',sorted(filtered.Reservoir.dropna().unique()),key='brick_reservoir')
+        alloc=allocated_well_delivery(filtered,g)
+        reservoir_wells=alloc[alloc.Reservoir==reservoir_choice]
+        stages=reservoir_stages(reservoir_wells)
+        brick_g=None
+        title=f'Flying Bricks | {reservoir_choice}'
+        allocated=stages[-1]
+        st.caption('Reservoir MF/CPS delivery is allocated proportionally from shared facilities. This is an analytical attribution, not a separately approved reservoir IIC.')
     else:
         choices=(g.CPS+' / '+g.Manifold).tolist()
         choice=st.selectbox('Choose manifold',choices,key='brick_mf')
@@ -316,13 +370,18 @@ with tab2:
         total_mf=float(all_mf.MF_RATE.sum())
         allocated=float(brick_g.MF_RATE.iloc[0])*float(all_mf.CPS_RATE.iloc[0])/total_mf if total_mf>0 else 0.0
         st.caption('For an individual manifold, CPS-constrained injection is allocated proportionally to its manifold injection rate within the CPS. This is an analytical allocation, not a separate approved IIC.')
-    rmt=float(brick_g.RMT_OE.sum());agreed=float(brick_g.AGREED_TARGET.sum());mf=float(brick_g.MF_RATE.sum())
-    stages=[rmt,agreed,mf,allocated,allocated]
+    if level=='Reservoir':
+        rmt,agreed,mf,allocated,_=stages
+        well_capacity=float(reservoir_wells.WELL_CAPACITY.sum())
+    else:
+        rmt=float(brick_g.RMT_OE.sum());agreed=float(brick_g.AGREED_TARGET.sum());mf=float(brick_g.MF_RATE.sum())
+        well_capacity=float(brick_g.WELL_CAPACITY.sum())
+        stages=[rmt,agreed,mf,allocated,allocated]
     st.plotly_chart(make_flying_bricks(stages,title,chart_font,palette,chart_font_size),use_container_width=True)
-    st.info(f'Well capacity: {brick_g.WELL_CAPACITY.sum():,.1f} mbd | RMT + OE: {rmt:,.1f} | Agreed: {agreed:,.1f} | Manifold: {mf:,.1f} | Final IIC: {allocated:,.1f} mbd')
+    st.info(f'Well capacity: {well_capacity:,.1f} mbd | RMT + OE: {rmt:,.1f} | Agreed: {agreed:,.1f} | Manifold: {mf:,.1f} | Final IIC: {allocated:,.1f} mbd')
     st.caption('The well-capacity reference is shown below, not as a sequential waterfall loss.')
     fig=go.Figure(go.Bar(x=['RMT + OE','Well capacity','Agreed target','MF constrained','CPS constrained','Final IIC'],
-        y=[rmt,float(brick_g.WELL_CAPACITY.sum()),agreed,mf,allocated,allocated],
+        y=[rmt,well_capacity,agreed,mf,allocated,allocated],
         marker_color=['#3A75A8','#69A6C9','#2A987E','#E6A94A','#D2783B',PALETTES[palette]['final']],
         texttemplate='%{y:,.1f}',textposition='outside'))
     fig.update_layout(template='plotly_white',title='Capacity chain and well-capacity reference',yaxis_title='mbd',height=420,font={'family':chart_font,'size':chart_font_size})
@@ -365,6 +424,21 @@ with tab5:
         st.dataframe(heat_data.style.format({c:'{:,.1f}' for c in heat_data if c!='Group'}),use_container_width=True,hide_index=True,height=380)
         st.download_button('⬇ Download heatmap data (CSV)',heat_data.to_csv(index=False).encode('utf-8-sig'),file_name=f'IIC_{hlevel}_heatmap.csv',mime='text/csv')
     st.caption('Well gaps are summed per well. Manifold gaps are assessed per manifold. CPS gaps are assessed once per CPS. Different constraint columns may overlap and should not be summed together.')
+with tab6:
+    st.subheader('🟩 Well Capacity Gap Treemap')
+    st.caption('Colour-coded well blocks grouped by CPS and reservoir, similar to the reference. Hover over a block for actual IIC rates and gap. Well/reservoir labels are from Input Summary.')
+    a,b,c=st.columns(3)
+    hierarchy=a.selectbox('Treemap hierarchy',['CPS → Reservoir → Well','Reservoir → CPS → Well','Reservoir → Well'],key='tree_hierarchy')
+    gap_measure=b.selectbox('Colour based on',['Gap mbd','Agreed gap mbd','Gap %'],key='tree_measure')
+    area_basis=c.selectbox('Block size based on',['RMT_OE','WELL_CAPACITY','AGREED_TARGET'],key='tree_area')
+    threshold=st.number_input('High gap threshold (mbd or %, depending on selected measure)',min_value=0.01,value=2.0,step=0.5,key='tree_threshold')
+    selected_reservoirs=st.multiselect('Show reservoirs',sorted(filtered.Reservoir.dropna().unique()),key='tree_reservoirs')
+    tree_wells=filtered if not selected_reservoirs else filtered[filtered.Reservoir.isin(selected_reservoirs)]
+    fig,tree_data=colored_treemap(tree_wells,hierarchy,gap_measure,threshold,area_basis,chart_font,chart_font_size)
+    st.plotly_chart(fig,use_container_width=True)
+    st.caption('Green: no shortfall. Blue: shortfall below threshold. Red: shortfall at or above threshold. Block area is the selected rate, not the gap; the same well may appear in multiple reservoir groups if present in source data.')
+    st.download_button('⬇ Download treemap data (CSV)',tree_data.to_csv(index=False).encode('utf-8-sig'),file_name='IIC_reservoir_treemap.csv',mime='text/csv')
+
 with st.expander('Calculation rules and interpretation'):
     st.markdown('''
 - **Input:** `Input Summary` row 4, columns A:I. RMT target is read from `RMT` if available. Well rates are converted from bpd to mbd.
