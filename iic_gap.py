@@ -111,9 +111,11 @@ def gap_color(value):
     if value<0:return 'E4F2D9'
     return 'D9F0D0'
 
-def html_gap(g,label):
+def html_gap(g,label,font='Arial',palette='Ocean',font_size=12):
     t=totals(g)
     css='''<style>body{font-family:Arial,sans-serif;color:#222}h3{font-size:19px}.wrap{overflow-x:auto}table{border-collapse:collapse;min-width:1500px;width:100%;font-size:12px}th,td{border:1px solid #aaa;padding:7px 6px;text-align:right}th{text-align:center;white-space:normal}td{white-space:nowrap}.center{text-align:center}.end td{border-bottom:2px solid #333}.total td{font-weight:bold;border-top:3px solid #333}.green{background:#e0efd5}.yellow{background:#f6c345}.orange{background:#c96525}</style>'''
+    css=css.replace('font-family:Arial',f'font-family:{font}').replace('font-size:12px',f'font-size:{font_size}px')
+    for old,new in zip(['#e0efd5','#f6c345','#c96525'],PALETTES[palette]['heat']):css=css.replace(old,new)
     def f(v):return '' if pd.isna(v) else f'{v:,.1f}'
     def cell(v,span=1,kind='',text=False):
         return f'<td class="{kind}"'+(f' rowspan="{span}"' if span>1 else '')+'>'+(escape(str(v)) if text else f(v))+'</td>'
@@ -188,10 +190,75 @@ def waterfall(g):
     fig.update_layout(template='plotly_white',title='Flying Bricks | Sequential injection delivery',yaxis_title='Injection (mbd)',height=470,margin=dict(t=70,b=40))
     return fig
 
+
+def make_flying_bricks(stages, title, font='Arial', palette='Ocean', font_size=13):
+    colors=PALETTES[palette]
+    changes=[stages[0]]+[stages[i]-stages[i-1] for i in range(1,4)]+[stages[4]]
+    fig=go.Figure(go.Waterfall(
+        x=['RMT + OE','Agreed target','Manifold','CPS','Final IIC'],
+        measure=['absolute','relative','relative','relative','total'],y=changes,
+        text=[f'{stages[0]:,.1f}']+[f'{v:+,.1f}' for v in changes[1:4]]+[f'{stages[4]:,.1f}'],
+        textposition='outside',decreasing={'marker':{'color':colors['loss']}},
+        increasing={'marker':{'color':colors['gain']}},
+        totals={'marker':{'color':colors['final']}},
+        connector={'line':{'color':'#A4B4C6'}}))
+    fig.update_layout(template='plotly_white',title=title,yaxis_title='Injection (mbd)',
+                      font={'family':font,'size':font_size},height=510,margin=dict(t=80,b=50))
+    return fig
+
+PALETTES={
+ 'Ocean':{'loss':'#D65B4A','gain':'#239A74','final':'#27639B','heat':['#E3F2DD','#F6C445','#D15E25']},
+ 'Executive':{'loss':'#BB3E51','gain':'#16856F','final':'#263E63','heat':['#EDF5E6','#F2B84B','#B74B30']},
+ 'High contrast':{'loss':'#C62828','gain':'#007E48','final':'#173F9C','heat':['#D8F4DA','#FFC107','#B71C1C']},
+}
+
+def heatmap_data(wells,g,level):
+    """Constraints are calculated at their physical level; no repeated CPS gaps."""
+    w=wells.copy()
+    w['Well constraint']=np.minimum(0,w.WELL_CAPACITY-w.RMT_OE)
+    if level=='Well':
+        out=w.groupby(['System','Facility Manifold','Well'],as_index=False)['Well constraint'].sum()
+        out['Group']=out['System']+' / '+out['Facility Manifold']+' / '+out['Well']
+        return out[['Group','Well constraint']]
+    if level=='Manifold':
+        out=g[['CPS','Manifold','WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT']].copy()
+        out['Group']=out.CPS+' / '+out.Manifold
+        return out.rename(columns={'WELL_GAP':'Well constraint','MF_GAP_AGREED':'MF gap vs Agreed','MF_GAP_RMT':'MF gap vs RMT+OE'})[['Group','Well constraint','MF gap vs Agreed','MF gap vs RMT+OE']]
+    out=g.groupby('CPS',as_index=False).agg({'WELL_GAP':'sum','MF_GAP_AGREED':'sum','MF_GAP_RMT':'sum','CPS_GAP_AGREED':'first','CPS_GAP_RMT':'first'})
+    return out.rename(columns={'CPS':'Group','WELL_GAP':'Well constraint','MF_GAP_AGREED':'MF gap vs Agreed','MF_GAP_RMT':'MF gap vs RMT+OE','CPS_GAP_AGREED':'CPS gap vs Agreed','CPS_GAP_RMT':'CPS gap vs RMT+OE'})
+
+def draw_heatmap(wells,g,level,metric,top_n,threshold,palette,font,size):
+    data=heatmap_data(wells,g,level)
+    measures=[c for c in data if c!='Group']
+    ranking=(-data[metric]).clip(lower=0)
+    data=data.assign(_rank=ranking).sort_values('_rank',ascending=False)
+    data=data[data._rank>=threshold].head(top_n)
+    if data.empty:return None,None
+    labels=data.Group.tolist()[::-1]
+    z=(-data[measures].to_numpy(dtype=float))[::-1]
+    z=np.maximum(z,0)
+    maximum=float(np.nanmax(z)) if z.size else 0
+    colors=PALETTES[palette]['heat']
+    scale=[[0,colors[0]],[0.45,colors[1]],[1,colors[2]]]
+    fig=go.Figure(go.Heatmap(x=measures,y=labels,z=z,colorscale=scale,zmin=0,
+        zmax=max(1,maximum),colorbar={'title':'Gap (mbd)'},
+        text=np.round(z,1),texttemplate='%{text:.1f}',textfont={'size':max(10,size-1)},
+        hovertemplate='%{y}<br>%{x}<br>Shortfall: %{z:,.1f} mbd<extra></extra>'))
+    fig.update_layout(template='plotly_white',title=f'{level} capacity-gap heatmap | largest {metric}',
+        height=max(440,min(1350,130+len(data)*34)),font={'family':font,'size':size},
+        margin=dict(l=30,r=30,t=70,b=80),yaxis={'automargin':True},xaxis={'side':'top','automargin':True})
+    return fig,data.drop(columns='_rank')
+
 with st.sidebar:
     st.header('📁 IIC workbook')
     uploaded=st.file_uploader('Upload one full IIC (.xlsx)',type=['xlsx'])
     st.caption('Facility capacities come from IIC Decision-Revised. Rates in that sheet are assumed mbd.')
+    st.divider()
+    st.subheader('🎨 Appearance')
+    chart_font=st.selectbox('Font', ['Arial','Verdana','Tahoma','Georgia','Trebuchet MS'],index=0)
+    chart_font_size=st.slider('Chart font size',10,20,13)
+    palette=st.selectbox('Colour palette',list(PALETTES),index=0)
+    st.caption('Font and palette apply to new charts and HTML Gap Table.')
 if uploaded is None:
     st.info('Upload a full IIC workbook containing Input Summary, RMT and IIC Decision-Revised sheets.');st.stop()
 try:wells,caps=load_iic(uploaded.getvalue())
@@ -215,22 +282,50 @@ g=build_gap(filtered,caps);t=totals(g)
 if reservoirs or systems or mfs:st.warning('Filters show the selected wells against full facility limits. For true facility bottlenecks and full IIC totals, clear all filters.')
 if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():st.warning('Missing facility capacity limits detected. Those constraints are treated as unbounded; review the editable inputs.')
 for col,(name,value) in zip(st.columns(5),[('RMT + OE',t['RMT_OE']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('After manifold',t['MF_RATE']),('Final IIC',t['IIC'])]):col.metric(name,f'{value:,.1f} mbd')
-tab1,tab2,tab3,tab4=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer'])
+tab1,tab2,tab3,tab4,tab5=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap'])
 with tab1:
     st.subheader('Capacity Gap TABLE')
     st.caption('Grouped CPS rows, negative constraint values and traffic-light colours. Download Excel for merged headers and cells.')
     date_label=st.text_input('Gap analysis date',value='2027-12-31')
-    html=html_gap(g,date_label)
+    html=html_gap(g,date_label,chart_font,palette,chart_font_size)
     components.html(html,height=min(1100,180+len(g)*38),scrolling=True)
     st.download_button('⬇ Download HTML Gap Table',html,file_name='IIC_Gap_Table.html',mime='text/html')
     st.download_button('⬇ Download formatted Gap TABLE (Excel)',export_excel(g,filtered,caps),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('CPS capacity, CPS injection and CPS gap values appear once per CPS, not on every manifold row. Gaps are negative; zero means no shortfall.')
 with tab2:
-    st.plotly_chart(waterfall(g),use_container_width=True)
-    st.info(f'Well capacity is {t["WELL_CAPACITY"]:,.1f} mbd (reference, not a sequential brick). RMT + OE → Agreed loses {t["RMT_OE"]-t["AGREED_TARGET"]:,.1f} mbd; manifold removes {t["AGREED_TARGET"]-t["MF_RATE"]:,.1f} mbd; CPS removes {t["MF_RATE"]-t["IIC"]:,.1f} mbd.')
-    st.caption('Final IIC is the CPS-constrained injection rate.')
-    fig=go.Figure(go.Bar(x=['RMT + OE','Well capacity','Agreed target','MF constrained','CPS constrained','Final IIC'],y=[t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_RATE'],t['CPS_RATE'],t['IIC']],marker_color=['#3A75A8','#69A6C9','#2A987E','#E6A94A','#D2783B','#285B8A'],texttemplate='%{y:,.1f}',textposition='outside'))
-    fig.update_layout(template='plotly_white',title='Capacity chain and well-capacity reference',yaxis_title='mbd',height=420)
+    st.subheader('Flying Bricks by system or manifold')
+    level=st.radio('Display Flying Bricks for',['All IIC','CPS','Manifold'],horizontal=True,key='brick_level')
+    if level=='All IIC':
+        brick_g=g
+        title='Flying Bricks | All selected IIC'
+        allocated=t['IIC']
+    elif level=='CPS':
+        cps_choice=st.selectbox('Choose CPS',g.CPS.drop_duplicates().tolist(),key='brick_cps')
+        brick_g=g[g.CPS==cps_choice]
+        title=f'Flying Bricks | {cps_choice}'
+        allocated=float(brick_g.IIC.iloc[0])
+    else:
+        choices=(g.CPS+' / '+g.Manifold).tolist()
+        choice=st.selectbox('Choose manifold',choices,key='brick_mf')
+        brick_g=g[(g.CPS+' / '+g.Manifold)==choice]
+        title=f'Flying Bricks | {choice}'
+        # A CPS limit is shared across manifolds. Proportional allocation avoids applying
+        # the entire CPS limit to each manifold and avoids double-counting.
+        cps_id=brick_g.CPS.iloc[0]
+        all_mf=g[g.CPS==cps_id]
+        total_mf=float(all_mf.MF_RATE.sum())
+        allocated=float(brick_g.MF_RATE.iloc[0])*float(all_mf.CPS_RATE.iloc[0])/total_mf if total_mf>0 else 0.0
+        st.caption('For an individual manifold, CPS-constrained injection is allocated proportionally to its manifold injection rate within the CPS. This is an analytical allocation, not a separate approved IIC.')
+    rmt=float(brick_g.RMT_OE.sum());agreed=float(brick_g.AGREED_TARGET.sum());mf=float(brick_g.MF_RATE.sum())
+    stages=[rmt,agreed,mf,allocated,allocated]
+    st.plotly_chart(make_flying_bricks(stages,title,chart_font,palette,chart_font_size),use_container_width=True)
+    st.info(f'Well capacity: {brick_g.WELL_CAPACITY.sum():,.1f} mbd | RMT + OE: {rmt:,.1f} | Agreed: {agreed:,.1f} | Manifold: {mf:,.1f} | Final IIC: {allocated:,.1f} mbd')
+    st.caption('The well-capacity reference is shown below, not as a sequential waterfall loss.')
+    fig=go.Figure(go.Bar(x=['RMT + OE','Well capacity','Agreed target','MF constrained','CPS constrained','Final IIC'],
+        y=[rmt,float(brick_g.WELL_CAPACITY.sum()),agreed,mf,allocated,allocated],
+        marker_color=['#3A75A8','#69A6C9','#2A987E','#E6A94A','#D2783B',PALETTES[palette]['final']],
+        texttemplate='%{y:,.1f}',textposition='outside'))
+    fig.update_layout(template='plotly_white',title='Capacity chain and well-capacity reference',yaxis_title='mbd',height=420,font={'family':chart_font,'size':chart_font_size})
     st.plotly_chart(fig,use_container_width=True)
 with tab3:
     st.subheader('Where are the bottlenecks?')
@@ -252,6 +347,24 @@ with tab4:
     well=st.selectbox('Choose a well',sorted(filtered.Well.unique()))
     st.dataframe(filtered[filtered.Well==well],hide_index=True,use_container_width=True)
     st.dataframe(filtered.sort_values('Well Gap').head(30)[['Well','Reservoir','System','Facility Manifold','RMT_OE','WELL_CAPACITY','AGREED_TARGET','Well Gap']],hide_index=True,use_container_width=True)
+with tab5:
+    st.subheader('🔥 Capacity Gap Heatmap')
+    st.caption('Interactive gap severity by CPS, manifold or individual well. Darker cells indicate larger shortfalls in mbd. CPS constraints are not duplicated across manifolds.')
+    h1,h2,h3=st.columns([1,1,1])
+    hlevel=h1.selectbox('Heatmap level',['CPS','Manifold','Well'],key='heat_level')
+    metrics=[c for c in heatmap_data(filtered,g,hlevel).columns if c!='Group']
+    default=next((i for i,c in enumerate(metrics) if 'RMT+OE' in c),0)
+    hmetric=h2.selectbox('Rank by gap',metrics,index=default,key='heat_metric')
+    htop=h3.slider('Maximum rows',5,150,40,5,key='heat_rows')
+    threshold=st.number_input('Minimum shortfall to include (mbd)',min_value=0.0,max_value=10000.0,value=0.1,step=1.0,key='heat_threshold')
+    heat_fig,heat_data=draw_heatmap(filtered,g,hlevel,hmetric,htop,threshold,palette,chart_font,chart_font_size)
+    if heat_fig is None:st.info('No groups exceed the selected shortfall threshold. Lower the threshold to include zero-gap groups.')
+    else:
+        st.plotly_chart(heat_fig,use_container_width=True)
+        st.markdown('#### Ranked gap table')
+        st.dataframe(heat_data.style.format({c:'{:,.1f}' for c in heat_data if c!='Group'}),use_container_width=True,hide_index=True,height=380)
+        st.download_button('⬇ Download heatmap data (CSV)',heat_data.to_csv(index=False).encode('utf-8-sig'),file_name=f'IIC_{hlevel}_heatmap.csv',mime='text/csv')
+    st.caption('Well gaps are summed per well. Manifold gaps are assessed per manifold. CPS gaps are assessed once per CPS. Different constraint columns may overlap and should not be summed together.')
 with st.expander('Calculation rules and interpretation'):
     st.markdown('''
 - **Input:** `Input Summary` row 4, columns A:I. RMT target is read from `RMT` if available. Well rates are converted from bpd to mbd.
