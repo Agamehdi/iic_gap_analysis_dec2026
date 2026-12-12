@@ -1,25 +1,24 @@
-"""Single-workbook IIC capacity gap studio. All internal rates are mbd."""
+"""Single-workbook IIC capacity gap studio. All rates in mbd."""
 import io
 import re
+from html import escape
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
-from html import escape
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-st.set_page_config(page_title='IIC Capacity Gap Studio', page_icon='💧', layout='wide')
-st.markdown('''<style>.block-container{padding-top:1.1rem;max-width:1750px}div[data-testid="stMetric"]{background:#f1f6fb;padding:12px;border-radius:10px;border:1px solid #dce7f2}</style>''', unsafe_allow_html=True)
+st.set_page_config(page_title='IIC Capacity Gap Studio',page_icon='💧',layout='wide')
+st.markdown('''<style>.block-container{padding-top:1.1rem;max-width:1750px}div[data-testid="stMetric"]{background:#f1f6fb;padding:12px;border-radius:10px;border:1px solid #dce7f2}</style>''',unsafe_allow_html=True)
 st.title('💧 IIC Capacity Gap Studio')
 st.caption('One full IIC workbook | Well → Manifold → CPS → Final IIC | Rates in mbd')
-
 GROUPS=[(17,19,'CPS1'),(20,21,'CPS2'),(22,23,'CPS3'),(24,26,'CPS4'),(27,31,'CPS5'),(33,34,'CPS6'),(35,38,'CPS7'),(44,46,'PWRI1')]
-DETAIL=['CPS','Manifold','RMT_OE','RMT_TARGET','WELL_CAPACITY','AGREED_TARGET','MF_CAPACITY','MF_RATE','CPS_CAPACITY','CPS_RATE','IIC','INJ_RATE_OE','WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT','CPS_GAP_AGREED','CPS_GAP_RMT']
-HEADERS=['CPS','Manifold','RMT_OE','RMT_TARGET','WELL_CAPACITY','AGREED_TARGET','Manifold Capacity','Manifold Injection Rate','Maximum CPS Capacity','CPS Injection Rate','IIC','INJ_RATE @ OE','Well Constraint to RMT Target+OE, mbd','MF Constraint to Agreed Target, mbd','MF Constraint to RMT+OE Target, mbd','CPS Constraint to Agreed Target, mbd','CPS Constraint to RMT+OE Target, mbd']
+DETAIL=['CPS','Manifold','RMT_OE','RMT_TARGET','WELL_CAPACITY','AGREED_TARGET','MF_CAPACITY','MF_RATE','CPS_CAPACITY','CPS_RATE','IIC','WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT','CPS_GAP_AGREED','CPS_GAP_RMT']
+HEADERS=['CPS','Manifold','RMT_OE','RMT_TARGET','WELL_CAPACITY','AGREED_TARGET','Manifold Capacity','Manifold Injection Rate','Maximum CPS Capacity','CPS Injection Rate','IIC','Well Constraint to RMT Target+OE, mbd','MF Constraint to Agreed Target, mbd','MF Constraint to RMT+OE Target, mbd','CPS Constraint to Agreed Target, mbd','CPS Constraint to RMT+OE Target, mbd']
 
 def norm_cps(v):
     s=str(v).strip().upper().replace(' ','').replace('-','')
@@ -28,34 +27,29 @@ def norm_cps(v):
 
 def norm_mf(v):
     s=str(v).strip().upper()
-    if 'PWRI' in s or '/PM' in s: return 'PWRI'
-    if 'STATION' in s or '/SM' in s or s=='SM': return 'SM'
+    if 'PWRI' in s or '/PM' in s:return 'PWRI'
+    if 'STATION' in s or '/SM' in s or s=='SM':return 'SM'
     m=re.search(r'FM\s*0*(\d+)',s)
     return 'FM'+m.group(1).zfill(2) if m else s
 
-def num(series): return pd.to_numeric(series,errors='coerce').fillna(0)/1000
+def num(series):return pd.to_numeric(series,errors='coerce').fillna(0)/1000
 
 @st.cache_data(show_spinner=False)
 def load_iic(blob):
     book=pd.ExcelFile(io.BytesIO(blob),engine='openpyxl')
-    if 'Input Summary' not in book.sheet_names:
-        raise ValueError('The workbook needs an Input Summary sheet (headers on row 4, columns A:I).')
+    if 'Input Summary' not in book.sheet_names:raise ValueError('The workbook needs an Input Summary sheet (headers on row 4, columns A:I).')
     raw=pd.read_excel(book,sheet_name='Input Summary',header=3,usecols='A:I')
     raw.columns=['Well','Status','Reservoir','CPS','Manifold','RMT_OE','Well Constrained','Well Technical','AGREED_TARGET']
     raw=raw[raw.Well.notna() & raw.Reservoir.notna()].copy()
     raw['Well']=raw.Well.astype(str).str.strip().str.upper()
-    raw['CPS']=raw.CPS.map(norm_cps)
-    raw['Manifold']=raw.Manifold.map(norm_mf)
+    raw['CPS']=raw.CPS.map(norm_cps);raw['Manifold']=raw.Manifold.map(norm_mf)
     raw['Status']=raw.Status.fillna('Unknown').astype(str)
-    for c in ['RMT_OE','Well Constrained','Well Technical','AGREED_TARGET']: raw[c]=num(raw[c])
-    raw['WELL_CAPACITY']=raw['Well Constrained']
-    raw['RMT_TARGET']=0.0
+    for c in ['RMT_OE','Well Constrained','Well Technical','AGREED_TARGET']:raw[c]=num(raw[c])
+    raw['WELL_CAPACITY']=raw['Well Constrained'];raw['RMT_TARGET']=0.0
     if 'RMT' in book.sheet_names:
-        r=pd.read_excel(book,sheet_name='RMT')
-        r.columns=[str(x).strip() for x in r.columns]
+        r=pd.read_excel(book,sheet_name='RMT');r.columns=[str(x).strip() for x in r.columns]
         if 'Well' in r:
-            r=r[r.Well.notna()].copy()
-            r['Well']=r.Well.astype(str).str.strip().str.upper()
+            r=r[r.Well.notna()].copy();r['Well']=r.Well.astype(str).str.strip().str.upper()
             col=next((c for c in r if 'IIC_RMT Rate' in c),None)
             if col:
                 targets=pd.to_numeric(r[col],errors='coerce').groupby(r.Well).sum()/1000
@@ -75,19 +69,14 @@ def load_iic(blob):
                 mf_cap=pd.to_numeric(z.iloc[15],errors='coerce') if len(z)>15 else np.nan
                 cps_cap=pd.to_numeric(z.iloc[10],errors='coerce') if row==start and len(z)>10 else np.nan
                 caps.append({'CPS':cps,'Manifold':mf,'MF Capacity':mf_cap,'CPS Capacity':cps_cap})
-    capdf=pd.DataFrame(caps,columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
-    return raw,capdf
+    return raw,pd.DataFrame(caps,columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
 
-def build_gap(wells,caps,plant_oe):
-    d=wells.copy()
-    d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.RMT_OE)
-    groupcols=['System','Facility Manifold']
-    mf=d.groupby(groupcols,as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum'))
+def build_gap(wells,caps):
+    d=wells.copy();d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.RMT_OE)
+    mf=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum'))
     mf=mf.rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
-    # Deduplicate capacity keys to avoid multiplication of well totals.
     limits=caps.groupby(['CPS','Manifold'],as_index=False).agg({'MF Capacity':'max','CPS Capacity':'max'}) if len(caps) else pd.DataFrame(columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
-    mf=mf.merge(limits,on=['CPS','Manifold'],how='left',validate='one_to_one')
-    mf=mf.rename(columns={'MF Capacity':'MF_CAPACITY','CPS Capacity':'CPS_CAPACITY'})
+    mf=mf.merge(limits,on=['CPS','Manifold'],how='left',validate='one_to_one').rename(columns={'MF Capacity':'MF_CAPACITY','CPS Capacity':'CPS_CAPACITY'})
     mf['MF_RATE']=np.minimum(mf.AGREED_TARGET,mf.MF_CAPACITY.fillna(np.inf))
     mf['MF_GAP_AGREED']=-np.maximum(0,mf.AGREED_TARGET-mf.MF_CAPACITY.fillna(np.inf))
     mf['MF_GAP_RMT']=-np.maximum(0,mf.RMT_OE-mf.MF_CAPACITY.fillna(np.inf))
@@ -99,25 +88,17 @@ def build_gap(wells,caps,plant_oe):
     cps['CPS_GAP_RMT']=-np.maximum(0,cps.target-cps.CPS_CAPACITY.fillna(np.inf))
     mf=mf.drop(columns=['CPS_CAPACITY']).merge(cps[['CPS','CPS_CAPACITY','CPS_RATE','CPS_GAP_AGREED','CPS_GAP_RMT']],on='CPS',how='left')
     mf['IIC']=mf.CPS_RATE
-    mf['INJ_RATE_OE']=mf.IIC*plant_oe
     order={name:i for i,(_,_,name) in enumerate(GROUPS)}
     mf['_sort']=mf.CPS.map(order).fillna(100)
-    mf=mf.sort_values(['_sort','Manifold']).drop(columns='_sort').reset_index(drop=True)
-    # The CPS figures are shown only on the first manifold row in the visual/export.
-    return mf
+    return mf.sort_values(['_sort','Manifold']).drop(columns='_sort').reset_index(drop=True)
 
 def totals(g):
     cps=g.drop_duplicates('CPS')
-    return {'RMT_OE':g.RMT_OE.sum(),'RMT_TARGET':g.RMT_TARGET.sum(),'WELL_CAPACITY':g.WELL_CAPACITY.sum(),
-            'AGREED_TARGET':g.AGREED_TARGET.sum(),'MF_CAPACITY':g.MF_CAPACITY.sum(min_count=1),
-            'MF_RATE':g.MF_RATE.sum(),'CPS_CAPACITY':cps.CPS_CAPACITY.sum(min_count=1),
-            'CPS_RATE':cps.CPS_RATE.sum(),'IIC':cps.IIC.sum(),'INJ_RATE_OE':cps.INJ_RATE_OE.sum(),
-            'WELL_GAP':g.WELL_GAP.sum(),'MF_GAP_AGREED':g.MF_GAP_AGREED.sum(),'MF_GAP_RMT':g.MF_GAP_RMT.sum(),
-            'CPS_GAP_AGREED':cps.CPS_GAP_AGREED.sum(),'CPS_GAP_RMT':cps.CPS_GAP_RMT.sum()}
+    return {'RMT_OE':g.RMT_OE.sum(),'RMT_TARGET':g.RMT_TARGET.sum(),'WELL_CAPACITY':g.WELL_CAPACITY.sum(),'AGREED_TARGET':g.AGREED_TARGET.sum(),'MF_CAPACITY':g.MF_CAPACITY.sum(min_count=1),'MF_RATE':g.MF_RATE.sum(),'CPS_CAPACITY':cps.CPS_CAPACITY.sum(min_count=1),'CPS_RATE':cps.CPS_RATE.sum(),'IIC':cps.IIC.sum(),'WELL_GAP':g.WELL_GAP.sum(),'MF_GAP_AGREED':g.MF_GAP_AGREED.sum(),'MF_GAP_RMT':g.MF_GAP_RMT.sum(),'CPS_GAP_AGREED':cps.CPS_GAP_AGREED.sum(),'CPS_GAP_RMT':cps.CPS_GAP_RMT.sum()}
 
 def visible(g):
     v=g[DETAIL].copy()
-    for col in ['CPS','CPS_CAPACITY','CPS_RATE','IIC','INJ_RATE_OE','CPS_GAP_AGREED','CPS_GAP_RMT']:
+    for col in ['CPS_CAPACITY','CPS_RATE','IIC','CPS_GAP_AGREED','CPS_GAP_RMT']:
         v.loc[v.CPS.duplicated(),col]=np.nan
     v['CPS']=g.CPS.where(~g.CPS.duplicated(),'')
     return v
@@ -130,14 +111,14 @@ def gap_color(value):
     if value<0:return 'E4F2D9'
     return 'D9F0D0'
 
-def html_gap(g, label):
+def html_gap(g,label):
     t=totals(g)
-    css="""<style>body{font-family:Arial,sans-serif;color:#222}h3{font-size:19px}.wrap{overflow-x:auto}table{border-collapse:collapse;min-width:1650px;width:100%;font-size:12px}th,td{border:1px solid #aaa;padding:7px 6px;text-align:right}th{text-align:center;white-space:normal}td{text-align:right;white-space:nowrap}.center{text-align:center}.end td{border-bottom:2px solid #333}.total td{font-weight:bold;border-top:3px solid #333}.green{background:#e0efd5}.yellow{background:#f6c345}.orange{background:#c96525}</style>"""
+    css='''<style>body{font-family:Arial,sans-serif;color:#222}h3{font-size:19px}.wrap{overflow-x:auto}table{border-collapse:collapse;min-width:1500px;width:100%;font-size:12px}th,td{border:1px solid #aaa;padding:7px 6px;text-align:right}th{text-align:center;white-space:normal}td{white-space:nowrap}.center{text-align:center}.end td{border-bottom:2px solid #333}.total td{font-weight:bold;border-top:3px solid #333}.green{background:#e0efd5}.yellow{background:#f6c345}.orange{background:#c96525}</style>'''
     def f(v):return '' if pd.isna(v) else f'{v:,.1f}'
     def cell(v,span=1,kind='',text=False):
-        return f'<td class="{kind}"'+(f' rowspan="{span}"' if span>1 else '')+'>'+ (escape(str(v)) if text else f(v))+'</td>'
+        return f'<td class="{kind}"'+(f' rowspan="{span}"' if span>1 else '')+'>'+(escape(str(v)) if text else f(v))+'</td>'
     def heat(v):return 'orange' if abs(v)>=20 else 'yellow' if abs(v)>=7 else 'green'
-    top='<tr><th colspan="2"></th><th colspan="2">RESERVOIR</th><th colspan="2">WELL</th><th colspan="2">MANIFOLD</th><th colspan="2">CPS</th><th>FINAL<br>INJ</th><th rowspan="2">INJ_RATE<br>@ OE</th><th colspan="6">Capacity Gap_TABLE</th></tr>'
+    top='<tr><th colspan="2"></th><th colspan="2">RESERVOIR</th><th colspan="2">WELL</th><th colspan="2">MANIFOLD</th><th colspan="2">CPS</th><th>FINAL<br>INJ</th><th colspan="6">Capacity Gap_TABLE</th></tr>'
     heads=['CPS','Manifold','RMT_TARGET','RMT_OE','WELL_CAPACITY','AGREED_TARGET','Maximum Manifold Capacity','Manifold Injection Rate','Maximum CPS Capacity','CPS Injection Rate','IIC','High Gap','Well Constraint to RMT+OE Target','MF Capacity Shortfall to Agreed Target','MF Capacity Shortfall to RMT+OE Target','CPS Capacity Shortfall to Agreed Target','CPS Capacity Shortfall to RMT+OE Target']
     top+='<tr>'+''.join('<th>'+x+'</th>' for x in heads)+'</tr>'
     body=''
@@ -146,142 +127,109 @@ def html_gap(g, label):
         for i,r in part.iterrows():
             line=cell(cps,n,'center',True) if i==0 else ''
             line+=''.join([cell(r.Manifold,kind='center',text=True),cell(r.RMT_TARGET),cell(r.RMT_OE),cell(r.WELL_CAPACITY),cell(r.AGREED_TARGET),cell(r.MF_CAPACITY),cell(r.MF_RATE)])
-            if i==0:line+=''.join(cell(r[k],n) for k in ['CPS_CAPACITY','CPS_RATE','IIC','INJ_RATE_OE'])
+            if i==0:line+=''.join(cell(r[k],n) for k in ['CPS_CAPACITY','CPS_RATE','IIC'])
             line+=cell('HIGH' if r.WELL_GAP<-10 else '',kind='center',text=True)
             line+=''.join(cell(r[k],kind=heat(r[k])) for k in ['WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT'])
             if i==0:line+=''.join(cell(r[k],n,heat(r[k])) for k in ['CPS_GAP_AGREED','CPS_GAP_RMT'])
             body+='<tr'+(' class="end"' if i==n-1 else '')+'>'+line+'</tr>'
-    vals=['TOTAL','',t['RMT_TARGET'],t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_CAPACITY'],t['MF_RATE'],t['CPS_CAPACITY'],t['CPS_RATE'],t['IIC'],t['INJ_RATE_OE'],'',t['WELL_GAP'],t['MF_GAP_AGREED'],t['MF_GAP_RMT'],t['CPS_GAP_AGREED'],t['CPS_GAP_RMT']]
-    body+='<tr class="total">'+''.join(cell(v,text=i in (0,1,12)) for i,v in enumerate(vals))+'</tr>'
+    vals=['TOTAL','',t['RMT_TARGET'],t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_CAPACITY'],t['MF_RATE'],t['CPS_CAPACITY'],t['CPS_RATE'],t['IIC'],'',t['WELL_GAP'],t['MF_GAP_AGREED'],t['MF_GAP_RMT'],t['CPS_GAP_AGREED'],t['CPS_GAP_RMT']]
+    body+='<tr class="total">'+''.join(cell(v,text=i in (0,1,11)) for i,v in enumerate(vals))+'</tr>'
     return css+'<h3>Gap analysis '+escape(label)+' — mbd</h3><div class="wrap"><table><thead>'+top+'</thead><tbody>'+body+'</tbody></table></div>'
 
-def export_excel(g,wells,caps,plant_oe):
+def export_excel(g,wells,caps):
     wb=Workbook();ws=wb.active;ws.title='Capacity Gap TABLE'
-    bands=[(1,2,''),(3,4,'RESERVOIR'),(5,6,'WELL'),(7,8,'MANIFOLD'),(9,10,'CPS'),(11,11,'FINAL_INJ'),(12,12,'INJ_RATE @ OE'),(13,17,'Capacity Gap_TABLE')]
+    bands=[(1,2,''),(3,4,'RESERVOIR'),(5,6,'WELL'),(7,8,'MANIFOLD'),(9,10,'CPS'),(11,11,'FINAL_INJ'),(12,16,'Capacity Gap_TABLE')]
     for a,b,title in bands:
         if a!=b:ws.merge_cells(start_row=1,start_column=a,end_row=1,end_column=b)
         c=ws.cell(1,a,title);c.fill=PatternFill('solid',fgColor='DDE8F2');c.font=Font(bold=True,size=10);c.alignment=Alignment(horizontal='center')
     for j,h in enumerate(HEADERS,1):
         c=ws.cell(2,j,h);c.font=Font(bold=True,size=9);c.alignment=Alignment(horizontal='center',vertical='center',wrap_text=True)
-        c.fill=PatternFill('solid',fgColor='EAF0F6' if j<=12 else 'FFF0D0')
+        c.fill=PatternFill('solid',fgColor='EAF0F6' if j<=11 else 'FFF0D0')
     ws.row_dimensions[2].height=75
     v=visible(g)
     for i,(_,r) in enumerate(v.iterrows(),3):
         for j,col in enumerate(DETAIL,1):
-            value=r[col]
-            cell=ws.cell(i,j,None if pd.isna(value) else (str(value) if j<=2 else float(value)))
+            value=r[col];cell=ws.cell(i,j,None if pd.isna(value) else (str(value) if j<=2 else float(value)))
             cell.alignment=Alignment(horizontal='center',vertical='center')
-            if j>=13:cell.fill=PatternFill('solid',fgColor=gap_color(value))
+            if j>=12:cell.fill=PatternFill('solid',fgColor=gap_color(value))
             if j>2:cell.number_format='#,##0.0;[Red]-#,##0.0;0.0'
-    # Merge CPS summary fields to reproduce the grouped screenshot layout.
     for _,rows in g.groupby('CPS',sort=False).groups.items():
         indices=sorted(rows);first=indices[0]+3;last=indices[-1]+3
         if last>first:
-            for j in [1,9,10,11,12,16,17]:
+            for j in [1,9,10,11,15,16]:
                 ws.merge_cells(start_row=first,start_column=j,end_row=last,end_column=j)
                 ws.cell(first,j).alignment=Alignment(horizontal='center',vertical='center')
     end=3+len(g);ws.cell(end,1,'TOTAL');ws.merge_cells(start_row=end,start_column=1,end_row=end,end_column=2)
     t=totals(g)
-    for j,col in enumerate(DETAIL[2:],3):
-        ws.cell(end,j,float(t[col]) if pd.notna(t[col]) else None)
+    for j,col in enumerate(DETAIL[2:],3):ws.cell(end,j,float(t[col]) if pd.notna(t[col]) else None)
     for cell in ws[end]:cell.fill=PatternFill('solid',fgColor='DDE8F2');cell.font=Font(bold=True)
-    widths=[12,13,13,13,17,17,17,18,18,18,12,17,21,21,21,21,21]
+    widths=[12,13,13,13,17,17,17,18,18,18,12,21,21,21,21,21]
     for j,width in enumerate(widths,1):ws.column_dimensions[get_column_letter(j)].width=width
     thin=Side(style='thin',color='303030')
     for row in ws:
         for cell in row:cell.border=Border(left=thin,right=thin,top=thin,bottom=thin)
     ws.freeze_panes='C3';ws.sheet_view.showGridLines=False
     for name,frame in [('Well Data',wells),('Capacity Inputs',caps)]:
-        sh=wb.create_sheet(name)
-        sh.append(list(frame.columns))
+        sh=wb.create_sheet(name);sh.append(list(frame.columns))
         for row in frame.itertuples(index=False,name=None):sh.append([None if pd.isna(x) else x for x in row])
         sh.freeze_panes='A2';sh.auto_filter.ref=sh.dimensions
         for cell in sh[1]:cell.font=Font(bold=True,color='FFFFFF');cell.fill=PatternFill('solid',fgColor='24476B')
         for col in sh.columns:sh.column_dimensions[col[0].column_letter].width=20
     note=wb.create_sheet('Definitions')
-    for text in [
-        'All rates are mbd (thousand barrels per day). Input Summary and RMT well rates converted from bpd by dividing by 1000.',
-        'RMT_OE = Input Summary Reservoir Requirement + OE. WELL_CAPACITY = Well Constrained.',
-        'WELL_GAP = sum per well of min(0, Well Capacity - RMT_OE).',
-        'MF_RATE = min(sum agreed target, manifold maximum). Missing capacity = unconstrained, not zero.',
-        'CPS_RATE = min(sum manifold injection, CPS maximum). Missing capacity = unconstrained, not zero.',
-        'MF_GAP_AGREED = -max(0, sum agreed target - MF maximum). MF_GAP_RMT = -max(0, sum RMT_OE - MF maximum).',
-        'CPS gaps = -max(0, sum target for CPS - CPS maximum), calculated once per CPS.',
-        'IIC = CPS constrained injection; INJ_RATE @ OE = IIC * plant OE.',
-        'CPS values are merged/displayed once per CPS; do not add them for each manifold.',
-        'Flying bricks is a sequential waterfall: RMT_OE → agreed target → manifold → CPS → IIC.',
-        'Well capacity is shown as a reference, not a sequential stage: well capacity can exceed RMT_OE.',
-        f'Plant OE = {plant_oe:.2%}.',
-    ]:note.append([text])
+    for text in ['All rates are mbd (thousand barrels per day). Input Summary and RMT well rates converted from bpd by dividing by 1000.','RMT_OE = Input Summary Reservoir Requirement + OE. WELL_CAPACITY = Well Constrained.','WELL_GAP = sum per well of min(0, Well Capacity - RMT_OE).','MF_RATE = min(sum agreed target, manifold maximum). Missing capacity = unconstrained, not zero.','CPS_RATE = min(sum manifold injection, CPS maximum). Missing capacity = unconstrained, not zero.','MF_GAP_AGREED = -max(0, sum agreed target - MF maximum). MF_GAP_RMT = -max(0, sum RMT_OE - MF maximum).','CPS gaps = -max(0, sum target for CPS - CPS maximum), calculated once per CPS.','IIC = CPS constrained injection.','CPS values are merged/displayed once per CPS; do not add them for each manifold.','Flying bricks is a sequential waterfall: RMT_OE → agreed target → manifold → CPS → IIC.','Well capacity is shown as a reference, not a sequential stage: well capacity can exceed RMT_OE.']:note.append([text])
     note.column_dimensions['A'].width=115
     output=io.BytesIO();wb.save(output);return output.getvalue()
 
 def waterfall(g):
     t=totals(g)
-    # Agreed includes well-level decisions and is not simply min(total target, total capacity).
     stages=[t['RMT_OE'],t['AGREED_TARGET'],t['MF_RATE'],t['CPS_RATE'],t['IIC']]
     changes=[stages[0]]+[stages[i]-stages[i-1] for i in range(1,len(stages)-1)]+[stages[-1]]
-    fig=go.Figure(go.Waterfall(x=['RMT + OE','Agreed target','Manifold','CPS','Final IIC'],
-        measure=['absolute','relative','relative','relative','total'],y=changes,
-        text=[f'{stages[0]:,.1f}']+[f'{v:+,.1f}' for v in changes[1:-1]]+[f'{stages[-1]:,.1f}'],textposition='outside',
-        decreasing={'marker':{'color':'#D65B4A'}},increasing={'marker':{'color':'#239A74'}},
-        totals={'marker':{'color':'#27639B'}},connector={'line':{'color':'#A4B4C6'}}))
+    fig=go.Figure(go.Waterfall(x=['RMT + OE','Agreed target','Manifold','CPS','Final IIC'],measure=['absolute','relative','relative','relative','total'],y=changes,text=[f'{stages[0]:,.1f}']+[f'{v:+,.1f}' for v in changes[1:-1]]+[f'{stages[-1]:,.1f}'],textposition='outside',decreasing={'marker':{'color':'#D65B4A'}},increasing={'marker':{'color':'#239A74'}},totals={'marker':{'color':'#27639B'}},connector={'line':{'color':'#A4B4C6'}}))
     fig.update_layout(template='plotly_white',title='Flying Bricks | Sequential injection delivery',yaxis_title='Injection (mbd)',height=470,margin=dict(t=70,b=40))
     return fig
 
 with st.sidebar:
     st.header('📁 IIC workbook')
     uploaded=st.file_uploader('Upload one full IIC (.xlsx)',type=['xlsx'])
-    plant_oe=st.number_input('Plant operating efficiency',min_value=0.01,max_value=1.0,value=0.86,step=0.01)
     st.caption('Facility capacities come from IIC Decision-Revised. Rates in that sheet are assumed mbd.')
 if uploaded is None:
-    st.info('Upload a full IIC workbook containing Input Summary, RMT and IIC Decision-Revised sheets.')
-    st.stop()
-try: wells,caps=load_iic(uploaded.getvalue())
-except Exception as e:
-    st.error(f'Unable to read IIC workbook: {e}');st.stop()
+    st.info('Upload a full IIC workbook containing Input Summary, RMT and IIC Decision-Revised sheets.');st.stop()
+try:wells,caps=load_iic(uploaded.getvalue())
+except Exception as e:st.error(f'Unable to read IIC workbook: {e}');st.stop()
 with st.sidebar:
     st.subheader('Facility capacities (editable)')
     caps=st.data_editor(caps,num_rows='dynamic',hide_index=True,use_container_width=True)
     for col in ['MF Capacity','CPS Capacity']:caps[col]=pd.to_numeric(caps[col],errors='coerce')
     st.caption('Blank capacities mean no limit supplied, NOT zero. Fill any missing values before relying on bottleneck conclusions.')
-
-all_systems=sorted(wells.System.dropna().unique())
 with st.expander('Filters',expanded=False):
     a,b,c=st.columns(3)
     reservoirs=a.multiselect('Reservoir',sorted(wells.Reservoir.dropna().unique()))
-    systems=b.multiselect('CPS / System',all_systems)
+    systems=b.multiselect('CPS / System',sorted(wells.System.dropna().unique()))
     mfs=c.multiselect('Manifold',sorted(wells['Facility Manifold'].dropna().unique()))
 filtered=wells.copy()
 if reservoirs:filtered=filtered[filtered.Reservoir.isin(reservoirs)]
 if systems:filtered=filtered[filtered.System.isin(systems)]
 if mfs:filtered=filtered[filtered['Facility Manifold'].isin(mfs)]
-# Filtered subsets keep physical facility limits; results are contributions of selected wells, not whole-system constraints.
 if filtered.empty:st.warning('No wells match the filters.');st.stop()
-g=build_gap(filtered,caps,plant_oe);t=totals(g)
-if reservoirs or systems or mfs:
-    st.warning('Filters show the selected wells against full facility limits. For true facility bottlenecks and full IIC totals, clear all filters.')
-if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():
-    st.warning('Missing facility capacity limits detected. Those constraints are treated as unbounded; review the editable inputs.')
-
-kpis=[('RMT + OE',t['RMT_OE']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('After manifold',t['MF_RATE']),('Final IIC',t['IIC'])]
-for col,(name,value) in zip(st.columns(5),kpis):col.metric(name,f'{value:,.1f} mbd')
-
+g=build_gap(filtered,caps);t=totals(g)
+if reservoirs or systems or mfs:st.warning('Filters show the selected wells against full facility limits. For true facility bottlenecks and full IIC totals, clear all filters.')
+if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():st.warning('Missing facility capacity limits detected. Those constraints are treated as unbounded; review the editable inputs.')
+for col,(name,value) in zip(st.columns(5),[('RMT + OE',t['RMT_OE']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('After manifold',t['MF_RATE']),('Final IIC',t['IIC'])]):col.metric(name,f'{value:,.1f} mbd')
 tab1,tab2,tab3,tab4=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer'])
 with tab1:
     st.subheader('Capacity Gap TABLE')
-    st.caption('Same column order, grouped CPS rows, negative constraint values and traffic-light colours as the reference image. Download Excel for merged headers and cells.')
+    st.caption('Grouped CPS rows, negative constraint values and traffic-light colours. Download Excel for merged headers and cells.')
     date_label=st.text_input('Gap analysis date',value='2027-12-31')
     html=html_gap(g,date_label)
     components.html(html,height=min(1100,180+len(g)*38),scrolling=True)
     st.download_button('⬇ Download HTML Gap Table',html,file_name='IIC_Gap_Table.html',mime='text/html')
-    st.download_button('⬇ Download formatted Gap TABLE (Excel)',export_excel(g,filtered,caps,plant_oe),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    st.download_button('⬇ Download formatted Gap TABLE (Excel)',export_excel(g,filtered,caps),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('CPS capacity, CPS injection and CPS gap values appear once per CPS, not on every manifold row. Gaps are negative; zero means no shortfall.')
 with tab2:
     st.plotly_chart(waterfall(g),use_container_width=True)
     st.info(f'Well capacity is {t["WELL_CAPACITY"]:,.1f} mbd (reference, not a sequential brick). RMT + OE → Agreed loses {t["RMT_OE"]-t["AGREED_TARGET"]:,.1f} mbd; manifold removes {t["AGREED_TARGET"]-t["MF_RATE"]:,.1f} mbd; CPS removes {t["MF_RATE"]-t["IIC"]:,.1f} mbd.')
-    st.caption('Final IIC is CPS-constrained injection. INJ_RATE @ OE is displayed separately and equals Final IIC × Plant OE.')
-    fig=go.Figure(go.Bar(x=['RMT + OE','Well capacity','Agreed target','MF constrained','CPS constrained','Final IIC','INJ @ OE'],y=[t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_RATE'],t['CPS_RATE'],t['IIC'],t['INJ_RATE_OE']],marker_color=['#3A75A8','#69A6C9','#2A987E','#E6A94A','#D2783B','#285B8A','#6B82A1'],texttemplate='%{y:,.1f}',textposition='outside'))
+    st.caption('Final IIC is the CPS-constrained injection rate.')
+    fig=go.Figure(go.Bar(x=['RMT + OE','Well capacity','Agreed target','MF constrained','CPS constrained','Final IIC'],y=[t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_RATE'],t['CPS_RATE'],t['IIC']],marker_color=['#3A75A8','#69A6C9','#2A987E','#E6A94A','#D2783B','#285B8A'],texttemplate='%{y:,.1f}',textposition='outside'))
     fig.update_layout(template='plotly_white',title='Capacity chain and well-capacity reference',yaxis_title='mbd',height=420)
     st.plotly_chart(fig,use_container_width=True)
 with tab3:
@@ -313,6 +261,6 @@ with st.expander('Calculation rules and interpretation'):
 - **CPS injection / Final IIC:** `min(sum(manifold injection), CPS capacity)`; CPS gaps use the total target for the CPS and its capacity.
 - **PWRI:** separated into `PWRI1` with source CPS mapping for manifold rows.
 - **Flying Bricks:** sequential reduction from RMT + OE to Agreed, manifold, CPS, Final IIC. The separate well capacity bar is informational because capacity is not itself a sequential injected rate.
-- **Missing capacity:** unconstrained, flagged, never invented. Plant OE applies only to `INJ_RATE @ OE`.
+- **Missing capacity:** unconstrained, flagged, never invented.
 - **Filtered view:** is a partial-well sensitivity against the full facility limits, not a full-system bottleneck result.
 ''')
