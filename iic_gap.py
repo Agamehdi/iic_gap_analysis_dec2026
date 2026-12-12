@@ -6,6 +6,8 @@ import pandas as pd
 import plotly.graph_objects as go
 import plotly.express as px
 import streamlit as st
+import streamlit.components.v1 as components
+from html import escape
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -128,6 +130,31 @@ def gap_color(value):
     if value<0:return 'E4F2D9'
     return 'D9F0D0'
 
+def html_gap(g, label):
+    t=totals(g)
+    css="""<style>body{font-family:Arial,sans-serif;color:#222}h3{font-size:19px}.wrap{overflow-x:auto}table{border-collapse:collapse;min-width:1650px;width:100%;font-size:12px}th,td{border:1px solid #aaa;padding:7px 6px;text-align:right}th{text-align:center;white-space:normal}td{text-align:right;white-space:nowrap}.center{text-align:center}.end td{border-bottom:2px solid #333}.total td{font-weight:bold;border-top:3px solid #333}.green{background:#e0efd5}.yellow{background:#f6c345}.orange{background:#c96525}</style>"""
+    def f(v):return '' if pd.isna(v) else f'{v:,.1f}'
+    def cell(v,span=1,kind='',text=False):
+        return f'<td class="{kind}"'+(f' rowspan="{span}"' if span>1 else '')+'>'+ (escape(str(v)) if text else f(v))+'</td>'
+    def heat(v):return 'orange' if abs(v)>=20 else 'yellow' if abs(v)>=7 else 'green'
+    top='<tr><th colspan="2"></th><th colspan="2">RESERVOIR</th><th colspan="2">WELL</th><th colspan="2">MANIFOLD</th><th colspan="2">CPS</th><th>FINAL<br>INJ</th><th rowspan="2">INJ_RATE<br>@ OE</th><th colspan="6">Capacity Gap_TABLE</th></tr>'
+    heads=['CPS','Manifold','RMT_TARGET','RMT_OE','WELL_CAPACITY','AGREED_TARGET','Maximum Manifold Capacity','Manifold Injection Rate','Maximum CPS Capacity','CPS Injection Rate','IIC','High Gap','Well Constraint to RMT+OE Target','MF Capacity Shortfall to Agreed Target','MF Capacity Shortfall to RMT+OE Target','CPS Capacity Shortfall to Agreed Target','CPS Capacity Shortfall to RMT+OE Target']
+    top+='<tr>'+''.join('<th>'+x+'</th>' for x in heads)+'</tr>'
+    body=''
+    for cps,part in g.groupby('CPS',sort=False):
+        part=part.reset_index(drop=True);n=len(part)
+        for i,r in part.iterrows():
+            line=cell(cps,n,'center',True) if i==0 else ''
+            line+=''.join([cell(r.Manifold,kind='center',text=True),cell(r.RMT_TARGET),cell(r.RMT_OE),cell(r.WELL_CAPACITY),cell(r.AGREED_TARGET),cell(r.MF_CAPACITY),cell(r.MF_RATE)])
+            if i==0:line+=''.join(cell(r[k],n) for k in ['CPS_CAPACITY','CPS_RATE','IIC','INJ_RATE_OE'])
+            line+=cell('HIGH' if r.WELL_GAP<-10 else '',kind='center',text=True)
+            line+=''.join(cell(r[k],kind=heat(r[k])) for k in ['WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT'])
+            if i==0:line+=''.join(cell(r[k],n,heat(r[k])) for k in ['CPS_GAP_AGREED','CPS_GAP_RMT'])
+            body+='<tr'+(' class="end"' if i==n-1 else '')+'>'+line+'</tr>'
+    vals=['TOTAL','',t['RMT_TARGET'],t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_CAPACITY'],t['MF_RATE'],t['CPS_CAPACITY'],t['CPS_RATE'],t['IIC'],t['INJ_RATE_OE'],'',t['WELL_GAP'],t['MF_GAP_AGREED'],t['MF_GAP_RMT'],t['CPS_GAP_AGREED'],t['CPS_GAP_RMT']]
+    body+='<tr class="total">'+''.join(cell(v,text=i in (0,1,12)) for i,v in enumerate(vals))+'</tr>'
+    return css+'<h3>Gap analysis '+escape(label)+' — mbd</h3><div class="wrap"><table><thead>'+top+'</thead><tbody>'+body+'</tbody></table></div>'
+
 def export_excel(g,wells,caps,plant_oe):
     wb=Workbook();ws=wb.active;ws.title='Capacity Gap TABLE'
     bands=[(1,2,''),(3,4,'RESERVOIR'),(5,6,'WELL'),(7,8,'MANIFOLD'),(9,10,'CPS'),(11,11,'FINAL_INJ'),(12,12,'INJ_RATE @ OE'),(13,17,'Capacity Gap_TABLE')]
@@ -244,14 +271,10 @@ tab1,tab2,tab3,tab4=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','�
 with tab1:
     st.subheader('Capacity Gap TABLE')
     st.caption('Same column order, grouped CPS rows, negative constraint values and traffic-light colours as the reference image. Download Excel for merged headers and cells.')
-    v=visible(g)
-    view=v.rename(columns=dict(zip(DETAIL,HEADERS)))
-    fmt={col:'{:,.1f}' for col in view.columns if col not in ['CPS','Manifold']}
-    def color_row(row):
-        return ['background-color: #'+gap_color(row.iloc[j]) if j>=12 else '' for j in range(len(row))]
-    st.dataframe(view.style.format(fmt,na_rep='').apply(color_row,axis=1),use_container_width=True,hide_index=True,height=600)
-    total_frame=pd.DataFrame([{'CPS':'TOTAL','Manifold':'',**{HEADERS[i]:t[DETAIL[i]] for i in range(2,len(DETAIL))}}])
-    st.dataframe(total_frame.style.format(fmt),hide_index=True,use_container_width=True)
+    date_label=st.text_input('Gap analysis date',value='2027-12-31')
+    html=html_gap(g,date_label)
+    components.html(html,height=min(1100,180+len(g)*38),scrolling=True)
+    st.download_button('⬇ Download HTML Gap Table',html,file_name='IIC_Gap_Table.html',mime='text/html')
     st.download_button('⬇ Download formatted Gap TABLE (Excel)',export_excel(g,filtered,caps,plant_oe),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     st.caption('CPS capacity, CPS injection and CPS gap values appear once per CPS, not on every manifold row. Gaps are negative; zero means no shortfall.')
 with tab2:
