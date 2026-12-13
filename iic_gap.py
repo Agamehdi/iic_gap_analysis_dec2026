@@ -215,6 +215,18 @@ def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,conto
  fig.update_layout(template='plotly_white',height=780,font={'family':font,'size':size},margin=dict(t=20,l=15,r=15,b=20),xaxis={'visible':False},yaxis={'visible':False,'scaleanchor':'x','scaleratio':1},plot_bgcolor='#F8FCFF')
  return fig,d
 
+def region_filter(frame, region):
+    """Filter North (CPS1-5) or South (CPS6-7), retaining PWRI by its source CPS."""
+    if region == 'All':
+        return frame.copy()
+    cps_col = 'CPS' if 'CPS' in frame.columns else ('System' if 'System' in frame.columns else ('Name' if 'Name' in frame.columns else None))
+    if cps_col is None:
+        return frame.copy()
+    cps = frame[cps_col].map(cps_name)
+    if region == 'North':
+        return frame[cps.isin([f'CPS{i}' for i in range(1, 6)])].copy()
+    return frame[cps.isin(['CPS6', 'CPS7'])].copy()
+
 def gap_band(value):
     """Consistent capacity-gap severity used by maps and connection diagrams."""
     v=max(0.0,float(value) if pd.notna(value) else 0.0)
@@ -416,19 +428,21 @@ with t7:
    else:
     a,b,c=st.columns(3);mapview=a.selectbox('Map version',['Capacity bubbles','Gap colours','Contour','Saturation / full colour']);color=b.selectbox('Colour variable',['Gap','Well capacity']);only=c.checkbox('Show gaps only',value=False)
     a,b,c=st.columns(3);bubble=a.slider('Maximum bubble size',10,85,34);labels=b.checkbox('Well labels',False);density=c.slider('Contour resolution',15,90,40,5)
-    rr=st.multiselect('Map reservoir',sorted(mapped.Reservoir.dropna().unique()));cc=st.multiselect('Map CPS',sorted(mapped.System.dropna().unique()))
-    mp=mapped.copy()
+    map_region,map_res,map_cps=st.columns(3)
+    region=map_region.selectbox('Area',['All','North','South'],key='map_region')
+    rr=map_res.multiselect('Map reservoir',sorted(mapped.Reservoir.dropna().unique()),key='map_reservoir');cc=map_cps.multiselect('Map CPS',sorted(mapped.System.dropna().unique()),key='map_cps')
+    mp=region_filter(mapped,region)
     if rr:mp=mp[mp.Reservoir.isin(rr)]
     if cc:mp=mp[mp.System.isin(cc)]
     # Main map now uses the real OpenStreetMap street basemap (not a blank Cartesian canvas).
-    raw_mp=raw_mapped.copy()
+    raw_mp=region_filter(raw_mapped,region)
     if rr:raw_mp=raw_mp[raw_mp.Reservoir.isin(rr)]
     if cc:raw_mp=raw_mp[raw_mp.System.isin(cc)]
-    raw_cp=raw_cps.copy()
+    raw_cp=region_filter(raw_cps,region)
     if cc and len(raw_cp) and 'Name' in raw_cp:
      raw_cp=raw_cp[raw_cp.Name.astype(str).isin(cc)]
-    st.markdown('#### Street-level well map · OpenStreetMap')
-    st.caption('Street and road tiles are shown beneath the wells, CPS locations and panel outlines. Zoom and pan to inspect individual wells; hover for capacity and gap details.')
+    st.markdown('#### Street-level well map')
+    st.caption('Street and road detail is shown beneath the wells, CPS locations and panel outlines. Zoom and pan to inspect individual wells; hover for capacity and gap details.')
     try:
      street_fig=world_map(raw_mp,raw_cp,raw_polys,32638,bubble,only,font,size,labels)
      street_fig.update_layout(height=780)
@@ -460,11 +474,12 @@ with t7:
 with t8:
  st.subheader('🔗 Well Connection | Reservoir → Well → Manifold → CPS')
  st.caption('Interactive connection sketch. Green means no capacity gap, amber a small deficit, and red a deficit above 10 mbd. Hover over nodes to see their gap.')
- c1,c2,c3=st.columns(3)
+ c0,c1,c2,c3=st.columns(4)
+ area=c0.selectbox('Area',['All','North','South'],key='conn_area')
  view=c1.selectbox('Connection view',['Reservoir → Well → Manifold → CPS','Well → Manifold → CPS'],key='conn_view')
  reservoir=c2.selectbox('Reservoir',['All']+sorted(d.Reservoir.dropna().unique()),key='conn_res')
  system=c3.selectbox('CPS',['All']+sorted(d.System.dropna().unique()),key='conn_cps')
- sub=d.copy()
+ sub=region_filter(d,area)
  if reservoir!='All':sub=sub[sub.Reservoir==reservoir]
  if system!='All':sub=sub[sub.System==system]
  col1,col2=st.columns(2)
@@ -489,30 +504,33 @@ with t9:
  if 'raw_mapped' not in locals() or raw_mapped is None:
   st.info('Open the Maps tab and upload the well coordinate register and optional panel polygons first. The combined view reuses those same inputs.')
  else:
-  c1,c2,c3=st.columns(3)
+  c0,c1,c2,c3=st.columns(4)
+  combo_area=c0.selectbox('Area',['All','North','South'],key='combo_area')
   conn_res=c1.selectbox('Reservoir', ['All']+sorted(d.Reservoir.dropna().unique()), key='combo_res')
   conn_sys=c2.selectbox('CPS', ['All']+sorted(d.System.dropna().unique()), key='combo_cps')
   combo_top=c3.slider('Maximum wells in connection view',10,200,45,5,key='combo_top')
-  combo=d.copy()
+  combo=region_filter(d,combo_area)
   if conn_res!='All':combo=combo[combo.Reservoir==conn_res]
   if conn_sys!='All':combo=combo[combo.System==conn_sys]
-  combo_raw=raw_mapped.copy()
+  combo_raw=region_filter(raw_mapped,combo_area)
   if conn_res!='All':combo_raw=combo_raw[combo_raw.Reservoir==conn_res]
   if conn_sys!='All':combo_raw=combo_raw[combo_raw.System==conn_sys]
-  combo_cps=raw_cps.copy()
+  combo_cps=region_filter(raw_cps,combo_area)
   if conn_sys!='All' and len(combo_cps) and 'Name' in combo_cps:combo_cps=combo_cps[combo_cps.Name.astype(str)==conn_sys]
-  left,right=st.columns([1.15,1],gap='large')
+  left,right=st.columns([1,1],gap='large')
   with left:
    st.markdown('#### Well → Manifold → CPS connections')
    combo_chart,combo_meta=connection_chart(combo,g,'Well → Manifold → CPS',0,combo_top,font,size)
-   if combo_chart is not None:st.plotly_chart(combo_chart,use_container_width=True)
+   if combo_chart is not None:
+    combo_chart.update_layout(height=720,margin=dict(t=35,l=12,r=12,b=20))
+    st.plotly_chart(combo_chart,use_container_width=True)
    else:st.info('No connections available for this selection.')
    st.caption('Connection colours retain the same capacity-gap severity logic as the original Well Connection tab.')
   with right:
-   st.markdown('#### Well locations · OpenStreetMap')
+   st.markdown('#### Well locations')
    try:
     combo_map=world_map(combo_raw,combo_cps,raw_polys,32638,34,False,font,size,False)
-    combo_map.update_layout(height=720)
+    combo_map.update_layout(height=720,margin=dict(t=10,b=10,l=10,r=10))
     st.plotly_chart(combo_map,use_container_width=True)
     st.markdown('🟢 No gap · 🟡 Low · 🟠 Medium · 🔴 High')
    except Exception as e:st.warning(f'Combined street map unavailable: {e}')
