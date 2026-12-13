@@ -185,7 +185,7 @@ def add_outlines(fig,polygons,convert=None):
   fig.add_trace(go.Scatter(x=x+[x[0]],y=y+[y[0]],mode='lines',line={'color':'#2E79B8','width':2.4},hoverinfo='skip',showlegend=False,name='Panel outline'))
 def coord_merge(w,coords):
  d=w.copy();d['Key']=d.Well.map(well_key);return d.merge(coords[['Key','X','Y']],on='Key',how='left',validate='many_to_one')
-def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,contour_bins=25):
+def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,contour_bins=25,cps_shape='star',cps_colour='#2563EB'):
  d=w.dropna(subset=['X','Y']).copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
  if only_gaps:d=d[d.Gap>0.00001]
  # Reset filtered indices: area/gap filters leave sparse source indices.
@@ -213,7 +213,7 @@ def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,conto
    marker={'size':sizes if view=='Capacity bubbles' else np.full(len(d),max(7,bubble_max*.38)),'color':z,'colorscale':'RdYlGn_r' if color=='Gap' else 'Turbo','showscale':True,'colorbar':{'title':color+' mbd'},'line':{'color':'#183A59','width':.5},'opacity':.83},name='Wells'))
  else:fig.add_trace(go.Scatter(x=d.X,y=d.Y,mode='markers',marker={'size':4,'color':'#243E5B','opacity':.55},customdata=np.stack([d.Well,d.Gap],axis=-1),hovertemplate='%{customdata[0]}<br>Gap: %{customdata[1]:,.1f}<extra></extra>',showlegend=False))
  if len(cps):
-  cp=cps.dropna(subset=['X','Y']);fig.add_trace(go.Scatter(x=cp.X,y=cp.Y,mode='markers+text',text=cp.Name,textposition='top center',name='CPS',marker={'symbol':'star','size':22,'color':'#FFC02F','line':{'color':'#173A5B','width':1.8}}))
+  cp=cps.dropna(subset=['X','Y']);fig.add_trace(go.Scatter(x=cp.X,y=cp.Y,mode='markers+text',text=cp.Name,textposition='top center',name='CPS',marker={'symbol':cps_shape,'size':22,'color':cps_colour,'line':{'color':'#173A5B','width':1.8}}))
  fig.update_layout(template='plotly_white',height=780,font={'family':font,'size':size},margin=dict(t=20,l=15,r=15,b=20),xaxis={'visible':False},yaxis={'visible':False,'scaleanchor':'x','scaleratio':1},plot_bgcolor='#F8FCFF')
  return fig,d
 
@@ -238,7 +238,7 @@ def gap_band(value):
     return 'High (>15 mbd)', '#C83E4D'
 
 def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False,
-              map_view='Capacity bubbles',colour_by='Gap',contour_radius=28):
+              map_view='Capacity bubbles',colour_by='Gap',contour_radius=28,cps_shape='star',cps_colour='#2563EB'):
  """Street basemap with selectable well bubbles, gap colours and interpolated intensity layers."""
  from pyproj import Transformer
  transformer=Transformer.from_crs(f'EPSG:{epsg}','EPSG:4326',always_xy=True)
@@ -291,7 +291,7 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False,
   fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name.astype(str),textposition='top center',
    customdata=np.stack([cp.Name.astype(str)],axis=-1),
    hovertemplate='<b>%{customdata[0]}</b><br>CPS facility<extra></extra>',
-   marker={'symbol':'star','size':21,'color':'#FFC02F','allowoverlap':True},name='CPS facilities'))
+   marker={'symbol':cps_shape,'size':21,'color':cps_colour,'allowoverlap':True},name='CPS facilities'))
  for poly in polys:
   xx=[p[0] for p in poly];yy=[p[1] for p in poly];lo,la=transformer.transform(xx,yy)
   fig.add_trace(go.Scattermap(lon=list(lo)+[lo[0]],lat=list(la)+[la[0]],mode='lines',line={'color':'#207BB6','width':3},showlegend=False,hoverinfo='skip',name='Panel outline'))
@@ -492,6 +492,9 @@ with t7:
    else:
     a,b,c=st.columns(3);mapview=a.selectbox('Map version',['Capacity bubbles','Gap colours','Contour','Saturation / full colour']);color=b.selectbox('Colour variable',['Gap','Well capacity']);only=c.checkbox('Show gaps only',value=False)
     a,b,c=st.columns(3);bubble=a.slider('Maximum bubble size',10,85,34);labels=b.checkbox('Well labels',False);density=c.slider('Contour resolution',15,90,40,5)
+    cps_shape_col,cps_colour_col=st.columns(2)
+    cps_shape=cps_shape_col.selectbox('CPS marker shape',['star','square'],index=0,key='maps_cps_shape',format_func=lambda x:'Star (★)' if x=='star' else 'Square (■)')
+    cps_colour=cps_colour_col.color_picker('CPS marker colour',value='#2563EB',key='maps_cps_colour')
     map_region,map_res,map_cps=st.columns(3)
     region=map_region.selectbox('Area',['All','North','South'],key='map_region')
     rr=map_res.multiselect('Map reservoir',sorted(mapped.Reservoir.dropna().unique()),key='map_reservoir');cc=map_cps.multiselect('Map CPS',sorted(mapped.System.dropna().unique()),key='map_cps')
@@ -508,7 +511,7 @@ with t7:
     st.markdown('#### Street-level well map')
     st.caption('Street and road detail is shown beneath the wells, CPS locations and panel outlines. Zoom and pan to inspect individual wells; hover for capacity and gap details.')
     try:
-     street_fig=world_map(raw_mp,raw_cp,raw_polys,32638,bubble,only,font,size,labels)
+     street_fig=world_map(raw_mp,raw_cp,raw_polys,32638,bubble,only,font,size,labels,cps_shape=cps_shape,cps_colour=cps_colour)
      street_fig.update_layout(height=780)
      st.plotly_chart(street_fig,use_container_width=True)
      st.markdown('**Well capacity-gap legend** · 🟢 No gap (≤0.01 mbd) · 🟡 Low (0–5 mbd) · 🟠 Medium (5–15 mbd) · 🔴 High (>15 mbd)')
@@ -516,12 +519,12 @@ with t7:
     # Keep the engineering-coordinate view for contour/surface analysis and spatial QC.
     if mapview in ['Contour','Saturation / full colour']:
      st.markdown('#### Engineering-coordinate contour view')
-     local_fig,shown=local_map(raw_mp,raw_cp,raw_polys,mapview,bubble,color,labels,only,font,size,density)
+     local_fig,shown=local_map(raw_mp,raw_cp,raw_polys,mapview,bubble,color,labels,only,font,size,density,cps_shape,cps_colour)
      st.plotly_chart(local_fig,use_container_width=True)
      st.caption('Interpolated surface is an illustrative spatial estimate within the convex hull of selected wells, not measured reservoir saturation.')
     elif mapview in ['Capacity bubbles','Gap colours']:
      st.markdown('#### Engineering-coordinate view')
-     local_fig,shown=local_map(raw_mp,raw_cp,raw_polys,mapview,bubble,color,labels,only,font,size,density)
+     local_fig,shown=local_map(raw_mp,raw_cp,raw_polys,mapview,bubble,color,labels,only,font,size,density,cps_shape,cps_colour)
      st.plotly_chart(local_fig,use_container_width=True)
     st.markdown('#### Aggregated gap map')
     agg=st.selectbox('Group by',['Reservoir','CPS','Manifold']);keys={'Reservoir':['Reservoir'],'CPS':['System'],'Manifold':['System','Facility Manifold']}[agg]
@@ -590,6 +593,9 @@ with t9:
   mc5,mc6=st.columns(2)
   combo_labels=mc5.checkbox('Show well labels',False,key='combo_well_labels')
   combo_radius=mc6.slider('Contour / fill radius',8,60,28,key='combo_fill_radius')
+  cps_shape_col,cps_colour_col=st.columns(2)
+  combo_cps_shape=cps_shape_col.selectbox('CPS marker shape',['star','square'],index=0,key='combo_cps_shape',format_func=lambda x:'Star (★)' if x=='star' else 'Square (■)')
+  combo_cps_colour=cps_colour_col.color_picker('CPS marker colour',value='#2563EB',key='combo_cps_colour')
   left,right=st.columns([1,1],gap='large')
   with left:
    st.markdown('#### Well → Manifold → CPS connections')
@@ -603,7 +609,7 @@ with t9:
    st.markdown('#### Well locations')
    try:
     combo_map=world_map(combo_raw,combo_cps,raw_polys,32638,combo_bubble,combo_gap_only,font,size,combo_labels,
-                        combo_map_view,combo_colour,combo_radius)
+                        combo_map_view,combo_colour,combo_radius,combo_cps_shape,combo_cps_colour)
     combo_map.update_layout(height=720,margin=dict(t=10,b=10,l=10,r=10))
     st.plotly_chart(combo_map,use_container_width=True)
     st.caption('Gap legend: green = no gap; yellow = low (0–5 mbd); orange = medium (5–15 mbd); red = high (>15 mbd). Contour and saturation-fill modes are interpolated visual proxies from well data, not measured saturation.')
