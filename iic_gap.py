@@ -188,6 +188,8 @@ def coord_merge(w,coords):
 def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,contour_bins=25):
  d=w.dropna(subset=['X','Y']).copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
  if only_gaps:d=d[d.Gap>0.00001]
+ # Reset filtered indices: area/gap filters leave sparse source indices.
+ d=d.reset_index(drop=True)
  fig=go.Figure();add_outlines(fig,polys)
  if d.empty:return fig,d
  maxcap=max(float(d.WELL_CAPACITY.max()),.01);sizes=5+(bubble_max-5)*np.sqrt(np.maximum(d.WELL_CAPACITY,0)/maxcap)
@@ -242,6 +244,8 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False,
  transformer=Transformer.from_crs(f'EPSG:{epsg}','EPSG:4326',always_xy=True)
  d=w.dropna(subset=['X','Y']).copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
  if only_gaps:d=d[d.Gap>0.00001]
+ # Reset filtered indices: area/gap filters leave sparse source indices.
+ d=d.reset_index(drop=True)
  fig=go.Figure();lon=np.array([]);lat=np.array([])
  if len(d):
   lon,lat=transformer.transform(d.X.to_numpy(),d.Y.to_numpy());d['lon']=lon;d['lat']=lat
@@ -274,7 +278,8 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False,
    for band,colour in [('No gap','#22A06B'),('Low (0–5 mbd)','#F4D35E'),('Medium (5–15 mbd)','#F08A4B'),('High (>15 mbd)','#C83E4D')]:
     part=d[d['Gap band']==band]
     if part.empty:continue
-    part_sizes=sizes[d.index.get_indexer(part.index)]
+    # Calculate sizes from the filtered subset directly; never depend on source row indices.
+    part_sizes=6+(bubble_max-6)*np.sqrt(np.maximum(part.WELL_CAPACITY.to_numpy(dtype=float),0)/maxcap)
     fig.add_trace(go.Scattermap(lon=part.lon,lat=part.lat,mode='markers'+('+text' if labels else ''),
      text=part.Well if labels else None,textposition='top center',
      customdata=np.stack([part.Well,part.Reservoir,part.WELL_CAPACITY,part.Gap],axis=-1),
