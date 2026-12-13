@@ -164,13 +164,37 @@ def tree_chart(w,hierarchy,metric,area,scheme,zmin,zmax,mode,reverse,font,size):
  fig.update_traces(textinfo='label',textfont={'size':size},marker={'line':{'width':1.5,'color':'white'}},hovertemplate='<b>%{label}</b><br>Gap: %{customdata[0]:,.1f}<br>RMT+OE: %{customdata[1]:,.1f}<br>Well capacity: %{customdata[2]:,.1f}<extra></extra>')
  ticks=np.linspace(zmin,mx,6);fig.update_layout(template='plotly_white',height=900,font={'family':font,'size':size},margin=dict(t=25,l=5,r=5,b=5),coloraxis_colorbar=dict(title=metric,tickvals=transform(ticks).tolist(),ticktext=[f'{v:,.1f}' for v in ticks]));return fig,d
 @st.cache_data(show_spinner=False)
+def reservoir_code(value):
+ """Translate IIC reservoir names and coordinate UNIQUE_ID suffixes."""
+ v=re.sub(r'[^A-Z0-9]', '', str(value).upper())
+ return {'MAINPAY':'MP','MP':'MP','UPPERSHALE':'US','US':'US',
+         'MISHRIF':'MISH','MISH':'MISH'}.get(v,v)
+
+def coordinate_id(value):
+ """Normalize the entire well/reservoir identity, retaining R versus RU and sidetrack letters."""
+ parts=str(value).strip().rsplit('_',1)
+ if len(parts)!=2:return None
+ return (well_key(parts[0]),reservoir_code(parts[1]))
+
+@st.cache_data(show_spinner=False)
 def load_coords(blob):
- x=pd.ExcelFile(io.BytesIO(blob),engine='openpyxl');w=pd.read_excel(x,sheet_name='WellCorrds' if 'WellCorrds' in x.sheet_names else x.sheet_names[0]);cols={str(c).strip().lower():c for c in w.columns}
- name=next((cols[k] for k in ['wellname','well','well name'] if k in cols),None)
- if name is None or 'x' not in cols or 'y' not in cols:raise ValueError('Need WELLNAME, X and Y columns')
- w=w.rename(columns={name:'Well',cols['x']:'X',cols['y']:'Y'});w['Key']=w.Well.map(well_key)
- for k in ['X','Y']:w[k]=pd.to_numeric(w[k],errors='coerce')
- w=w.dropna(subset=['X','Y']).drop_duplicates('Key')
+ x=pd.ExcelFile(io.BytesIO(blob),engine='openpyxl')
+ w=pd.read_excel(x,sheet_name='WellCorrds' if 'WellCorrds' in x.sheet_names else x.sheet_names[0])
+ cols={str(c).strip().lower():c for c in w.columns}
+ name=next((cols[k] for k in ['unique_id','wellname','well','well name'] if k in cols),None)
+ if name is None or 'x' not in cols or 'y' not in cols:
+  raise ValueError('WellCorrds needs UNIQUE_ID (or WELLNAME), X and Y columns')
+ w=w.rename(columns={name:'UNIQUE_ID',cols['x']:'X',cols['y']:'Y'}).copy()
+ w['X']=pd.to_numeric(w.X,errors='coerce');w['Y']=pd.to_numeric(w.Y,errors='coerce')
+ w['Identity']=w.UNIQUE_ID.map(coordinate_id)
+ # Legacy coordinates without suffix: only allow a unique, unambiguous well row.
+ if w.Identity.notna().sum()==0:
+  w['Key']=w.UNIQUE_ID.map(well_key)
+  w['Identity']=list(zip(w.Key,['']*len(w)))
+ w=w.dropna(subset=['X','Y','Identity']).copy()
+ duplicates=w[w.Identity.duplicated(keep=False)]
+ if not duplicates.empty:
+  raise ValueError('Duplicate well/reservoir UNIQUE_ID in WellCorrds: '+', '.join(duplicates.UNIQUE_ID.astype(str).head(8)))
  cps=pd.read_excel(x,sheet_name='CPS Coordinates') if 'CPS Coordinates' in x.sheet_names else pd.DataFrame(columns=['Name','X','Y'])
  return w,cps
 def shape_polygons(upload):
@@ -195,7 +219,14 @@ def add_outlines(fig,polygons,convert=None):
   if convert:x,y=convert(x,y)
   fig.add_trace(go.Scatter(x=x+[x[0]],y=y+[y[0]],mode='lines',line={'color':'#2E79B8','width':2.4},hoverinfo='skip',showlegend=False,name='Panel outline'))
 def coord_merge(w,coords):
- d=w.copy();d['Key']=d.Well.map(well_key);return d.merge(coords[['Key','X','Y']],on='Key',how='left',validate='many_to_one')
+ d=w.copy()
+ d['Key']=d.Well.map(well_key)
+ d['ReservoirCode']=d.Reservoir.map(reservoir_code)
+ d['Identity']=list(zip(d.Key,d.ReservoirCode))
+ # Match BOTH well and reservoir. RU-521_US is distinct from R-521_US and RU-521_MP.
+ # Never assign coordinates from a different reservoir or a different well.
+ matched=d.merge(coords[['Identity','X','Y']],on='Identity',how='left',validate='many_to_one')
+ return matched.drop(columns=['Identity','ReservoirCode'])
 def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,contour_bins=25,cps_shape='star',cps_colour='#2563EB'):
  d=w.dropna(subset=['X','Y']).copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
  if only_gaps:d=d[d.Gap>0.00001]
