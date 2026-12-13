@@ -235,6 +235,82 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size):
  center_lon=float(np.nanmean(lon)) if len(d) else 47.0;center_lat=float(np.nanmean(lat)) if len(d) else 31.0
  fig.update_layout(map={'style':'open-street-map','center':{'lon':center_lon,'lat':center_lat},'zoom':10},height=760,margin=dict(t=10,b=10,l=10,r=10),font={'family':font,'size':size})
  return fig
+def connection_data(w,g):
+    """Create directed Reservoir > Well > Manifold > CPS links with independent node gaps."""
+    d=w.copy()
+    d['Well gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
+    d['Well node']=d['Well'].astype(str)+' | '+d['Reservoir'].astype(str)
+    d['MF node']=d.System+' / '+d['Facility Manifold']
+    d['CPS node']=d.System
+    m=g.copy();m['MF node']=m.CPS+' / '+m.Manifold
+    mf_gap=dict(zip(m['MF node'],(-m.MF_GAP_RMT).clip(lower=0)))
+    cps_gap=dict(zip(m.drop_duplicates('CPS').CPS,(-m.drop_duplicates('CPS').CPS_GAP_RMT).clip(lower=0)))
+    nodes=[];links=[]
+    def add(level,key,display,gap):
+        ident=(level,str(key))
+        if ident not in nodes:nodes.append(ident)
+        return nodes.index(ident)
+    for _,r in d.iterrows():
+        reservoir=add('Reservoir',r.Reservoir,r.Reservoir,0)
+        well=add('Well',r['Well node'],r.Well,r['Well gap'])
+        mf=add('Manifold',r['MF node'],r['MF node'],mf_gap.get(r['MF node'],0))
+        cps=add('CPS',r['CPS node'],r['CPS node'],cps_gap.get(r['CPS node'],0))
+        value=max(.03,float(r.AGREED_TARGET))
+        links.extend([(reservoir,well,value),(well,mf,value),(mf,cps,value)])
+    # Deduplicate aggregate links so one manifold->CPS edge is not repeated for each well.
+    linkdf=pd.DataFrame(links,columns=['source','target','value']).groupby(['source','target'],as_index=False).value.sum()
+    meta=[]
+    well_gap=d.groupby('Well node')['Well gap'].sum().to_dict()
+    for level,key in nodes:
+        deficit={'Reservoir':0,'Well':well_gap.get(key,0),'Manifold':mf_gap.get(key,0),'CPS':cps_gap.get(key,0)}[level]
+        meta.append({'Level':level,'Name':key,'Gap mbd':float(deficit)})
+    return nodes,linkdf,pd.DataFrame(meta)
+
+def connection_chart(w,g,view='Reservoir → Well → Manifold → CPS',threshold=0,top_wells=45,font='Arial',size=12):
+    d=w.copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
+    if threshold>0:d=d[d.Gap>=threshold]
+    if top_wells:d=d.sort_values('Gap',ascending=False).head(top_wells)
+    if d.empty:return None,pd.DataFrame()
+    nodes,links,meta=connection_data(d,g)
+    if view=='Well → Manifold → CPS':
+        kept=[i for i,(level,_) in enumerate(nodes) if level!='Reservoir']
+        mapping={old:new for new,old in enumerate(kept)}
+        links=links[links.source.isin(kept)&links.target.isin(kept)].copy()
+        links['source']=links.source.map(mapping);links['target']=links.target.map(mapping)
+        meta=meta.iloc[kept].reset_index(drop=True)
+        nodes=[nodes[i] for i in kept]
+    labels=[];colors=[];hovers=[]
+    for _,row in meta.iterrows():
+        labels.append(row['Name'])
+        gap=float(row['Gap mbd'])
+        colors.append('#DB4C40' if gap>10 else '#F4B34E' if gap>0 else '#24A877')
+        hovers.append(f"{row['Level']}: {row['Name']}<br>Capacity gap: {gap:,.1f} mbd")
+    # Preserve true flow hierarchy in the Sankey; edges are based on agreed injection.
+    fig=go.Figure(go.Sankey(arrangement='snap',node={'label':labels,'color':colors,'pad':13,'thickness':17,
+        'line':{'color':'#FFFFFF','width':1},'customdata':hovers,'hovertemplate':'%{customdata}<extra></extra>'},
+        link={'source':links.source,'target':links.target,'value':links.value,'color':'rgba(53,123,173,.24)',
+              'hovertemplate':'Agreed flow: %{value:,.1f} mbd<extra></extra>'}))
+    fig.update_layout(title=view,font={'family':font,'size':size},height=max(620,min(1550,450+len(d)*13)),margin=dict(t=70,l=15,r=15,b=25),paper_bgcolor='#F8FBFF')
+    return fig,meta
+
+def project_map_inputs(w,cps,polys,epsg=32638):
+    from pyproj import Transformer
+    tf=Transformer.from_crs(f'EPSG:{epsg}','EPSG:4326',always_xy=True)
+    d=w.copy();cp=cps.copy()
+    mask=d.X.notna() & d.Y.notna()
+    lon,lat=tf.transform(d.loc[mask,'X'].to_numpy(),d.loc[mask,'Y'].to_numpy())
+    d.loc[mask,'X']=lon;d.loc[mask,'Y']=lat
+    if len(cp):
+        cp['X']=pd.to_numeric(cp.X,errors='coerce');cp['Y']=pd.to_numeric(cp.Y,errors='coerce')
+        mask2=cp.X.notna() & cp.Y.notna()
+        lo,la=tf.transform(cp.loc[mask2,'X'].to_numpy(),cp.loc[mask2,'Y'].to_numpy())
+        cp.loc[mask2,'X']=lo;cp.loc[mask2,'Y']=la
+    polygons=[]
+    for poly in polys:
+        if poly:
+            lo,la=tf.transform([p[0] for p in poly],[p[1] for p in poly]);polygons.append(list(zip(lo,la)))
+    return d,cp,polygons
+
 with st.sidebar:
  st.header('📁 IIC');uploaded=st.file_uploader('Full IIC workbook',type=['xlsx'])
  st.subheader('RMT Target');north=st.number_input('North CPS1–5',value=.86,step=.01);south=st.number_input('South CPS6–7',value=.90,step=.01)
@@ -256,7 +332,7 @@ g=gap_table(d,caps);t=total(g)
 if res or sy or mf:st.warning('Filtered wells are assessed against full facility limits. Clear filters for system-wide conclusions.')
 if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():st.warning('Some facility limits are missing and treated as unconstrained.')
 for col,(name,val) in zip(st.columns(5),[('RMT + OE',t['RMT_OE']),('RMT target',t['RMT_TARGET']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('Final IIC',t['IIC'])]):col.metric(name,f'{val:,.1f} mbd')
-t1,t2,t3,t4,t5,t6,t7=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap','🟩 Well Treemap','🗺️ Maps'])
+t1,t2,t3,t4,t5,t6,t7,t8=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap','🟩 Well Treemap','🗺️ Maps','🔗 Well Connection'])
 with t1:
  label=st.text_input('Gap analysis date',value='2027-12-31');h=html_gap(g,label,font,size);components.html(h,height=min(1100,180+len(g)*38),scrolling=True)
  st.download_button('⬇ HTML Gap Table',h,file_name='IIC_Gap_Table.html',mime='text/html')
@@ -306,7 +382,7 @@ with t6:
  st.download_button('⬇ Treemap CSV',td.to_csv(index=False),file_name='IIC_treemap.csv')
 with t7:
  st.subheader('🗺️ Well and Capacity Gap Maps')
- st.caption('Coordinates and panel shapefile are optional. No manifold markers. Panel outlines only, with no polygon fill.')
+ st.caption('All maps use EPSG:32638 (UTM zone 38N), converted to WGS84 longitude/latitude for display. Panels are outlines only.')
  cf=st.file_uploader('Coordinate register (.xlsx)',type=['xlsx'],key='coords');sf=st.file_uploader('Panel polygons (.zip with shp/shx/dbf, or .shp)',type=['zip','shp'],key='panels')
  polys=[]
  if sf:
@@ -315,7 +391,7 @@ with t7:
  if cf is None:st.info('Upload coordinates to use maps. All other tabs remain available.')
  else:
   try:
-   coords,cps=load_coords(cf.getvalue());mapped=coord_merge(d,coords);st.caption(f'{mapped.X.notna().sum()} of {len(mapped)} IIC rows matched to coordinates.')
+   coords,cps=load_coords(cf.getvalue());mapped=coord_merge(d,coords);raw_mapped=mapped.copy();raw_cps=cps.copy();raw_polys=polys[:];mapped,cps,polys=project_map_inputs(mapped,cps,polys,32638);st.caption(f'{mapped.X.notna().sum()} of {len(mapped)} IIC rows matched to coordinates.')
    if mapped.X.notna().sum()==0:st.warning('No well matches. Check names in the coordinate register.')
    else:
     a,b,c=st.columns(3);mapview=a.selectbox('Map version',['Capacity bubbles','Gap colours','Contour','Saturation / full colour']);color=b.selectbox('Colour variable',['Gap','Well capacity']);only=c.checkbox('Show gaps only',value=False)
@@ -329,15 +405,16 @@ with t7:
     if shown.empty:st.info('No wells meet the current map filters.')
     if mapview in ['Contour','Saturation / full colour']:st.caption('Interpolated surface is an illustrative spatial estimate within the convex hull of the selected wells, not measured reservoir saturation.')
     st.markdown('#### Geographic basemap (optional)')
-    st.caption('A world/road basemap requires the correct EPSG code for the source local X/Y coordinates. Do not assume these values are latitude/longitude.')
-    use_world=st.checkbox('Show OpenStreetMap background',False)
+    st.caption('The coordinate system is fixed to EPSG:32638. Geographic conversion is applied to bubbles, gap colours, contour, filled distribution and panel outlines.')
+    use_world=st.checkbox('Show OpenStreetMap background',value=True)
     if use_world:
-     epsg=st.text_input('Source coordinate CRS EPSG code',value='',placeholder='e.g. EPSG:32638 (only if verified)')
-     if not epsg.strip():st.info('Enter the verified source EPSG code to display the geographic map.')
-     else:
-      try:
-       code=int(epsg.upper().replace('EPSG:','').strip());world=world_map(mp,cps,polys,code,bubble,only,font,size);st.plotly_chart(world,use_container_width=True)
-      except Exception as e:st.error(f'Unable to build geographic map: {e}')
+     try:
+      # Geographic basemap uses the original projected coordinates; transforms exactly once.
+      world=world_map(raw_mapped,raw_cps,raw_polys,32638,bubble,only,font,size)
+      st.plotly_chart(world,use_container_width=True)
+      if mapview in ['Contour','Saturation / full colour']:
+       st.caption('The selected contour/distribution is displayed above in geographic longitude/latitude. Road tiles are shown separately because Plotly Cartesian contours cannot be overlaid directly on a tiled map.')
+     except Exception as e:st.warning(f'Basemap unavailable: {e}')
     st.markdown('#### Aggregated gap map')
     agg=st.selectbox('Group by',['Reservoir','CPS','Manifold']);keys={'Reservoir':['Reservoir'],'CPS':['System'],'Manifold':['System','Facility Manifold']}[agg]
     data=shown.groupby(keys,as_index=False).agg(X=('X','mean'),Y=('Y','mean'),RMT_OE=('RMT_OE','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum')) if len(shown) else pd.DataFrame()
@@ -350,6 +427,30 @@ with t7:
      st.caption('Aggregated marker locations are well-coordinate centroids. Gap = max(0, total RMT+OE − total well capacity), not the facility constraint.')
     st.download_button('⬇ Mapped wells CSV',mapped.to_csv(index=False),file_name='IIC_mapped_wells.csv')
   except Exception as e:st.error(f'Map error: {e}')
+with t8:
+ st.subheader('🔗 Well Connection | Reservoir → Well → Manifold → CPS')
+ st.caption('Interactive connection sketch. Green means no capacity gap, amber a small deficit, and red a deficit above 10 mbd. Hover over nodes to see their gap.')
+ c1,c2,c3=st.columns(3)
+ view=c1.selectbox('Connection view',['Reservoir → Well → Manifold → CPS','Well → Manifold → CPS'],key='conn_view')
+ reservoir=c2.selectbox('Reservoir',['All']+sorted(d.Reservoir.dropna().unique()),key='conn_res')
+ system=c3.selectbox('CPS',['All']+sorted(d.System.dropna().unique()),key='conn_cps')
+ sub=d.copy()
+ if reservoir!='All':sub=sub[sub.Reservoir==reservoir]
+ if system!='All':sub=sub[sub.System==system]
+ col1,col2=st.columns(2)
+ min_gap=col1.number_input('Minimum well gap to show (mbd)',min_value=0.,value=0.,step=1.,key='conn_gap')
+ top_wells=col2.slider('Maximum wells in sketch',10,200,45,5,key='conn_top')
+ if len(sub):
+  chart,meta=connection_chart(sub,g,view,min_gap,top_wells,font,size)
+  if chart is None:st.info('No wells match the selected minimum gap.')
+  else:
+   st.plotly_chart(chart,use_container_width=True)
+   st.markdown('#### Node deficits')
+   st.dataframe(meta.sort_values('Gap mbd',ascending=False),hide_index=True,use_container_width=True)
+   st.download_button('⬇ Download connection gaps',meta.to_csv(index=False),file_name='IIC_well_connections.csv',mime='text/csv')
+ else:st.info('No matching connections.')
+ st.caption('Well deficit = max(0, RMT+OE − well capacity). Manifold and CPS deficits are their respective shortfalls to RMT+OE. Connections reflect the Input Summary mapping; line widths reflect agreed target, not gap size. Facility deficits are calculated on the full selected IIC, not inferred from a truncated connection sketch.')
+
 with st.expander('Definitions and limitations'):
  st.markdown('''- RMT_TARGET = RMT_OE × 0.86 for North CPS1–5, × 0.90 for South CPS6–7 by default. PWRI follows source CPS. Factors are editable.
 - Well constraint = min(0, Well Capacity − RMT+OE) per well. MF/CPS shortfalls use respective physical limits; CPS counted once.
