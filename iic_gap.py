@@ -213,7 +213,7 @@ def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,conto
    marker={'size':sizes if view=='Capacity bubbles' else np.full(len(d),max(7,bubble_max*.38)),'color':z,'colorscale':'RdYlGn_r' if color=='Gap' else 'Turbo','showscale':True,'colorbar':{'title':color+' mbd'},'line':{'color':'#183A59','width':.5},'opacity':.83},name='Wells'))
  else:fig.add_trace(go.Scatter(x=d.X,y=d.Y,mode='markers',marker={'size':4,'color':'#243E5B','opacity':.55},customdata=np.stack([d.Well,d.Gap],axis=-1),hovertemplate='%{customdata[0]}<br>Gap: %{customdata[1]:,.1f}<extra></extra>',showlegend=False))
  if len(cps):
-  cp=cps.dropna(subset=['X','Y']);fig.add_trace(go.Scatter(x=cp.X,y=cp.Y,mode='markers+text',text=cp.Name,textposition='top center',name='CPS',marker={'symbol':'star','size':19,'color':'#FFC02F','line':{'color':'#173A5B','width':1.8}}))
+  cp=cps.dropna(subset=['X','Y']);fig.add_trace(go.Scatter(x=cp.X,y=cp.Y,mode='markers+text',text=cp.Name,textposition='top center',name='CPS',marker={'symbol':'star','size':22,'color':'#FFC02F','line':{'color':'#173A5B','width':1.8}}))
  fig.update_layout(template='plotly_white',height=780,font={'family':font,'size':size},margin=dict(t=20,l=15,r=15,b=20),xaxis={'visible':False},yaxis={'visible':False,'scaleanchor':'x','scaleratio':1},plot_bgcolor='#F8FCFF')
  return fig,d
 
@@ -286,9 +286,12 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False,
      hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<extra></extra>',
      marker={'size':part_sizes,'color':colour,'opacity':.88},name=band))
  if len(cps):
-  cp=cps.dropna(subset=['X','Y']);clon,clat=transformer.transform(cp.X.to_numpy(),cp.Y.to_numpy())
-  fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name,textposition='top center',
-   marker={'size':15,'color':'#FFC02F'},name='CPS'))
+  cp=cps.dropna(subset=['X','Y']).copy();clon,clat=transformer.transform(cp.X.to_numpy(),cp.Y.to_numpy())
+  # Use the same prominent star symbol for CPS facilities on every street map.
+  fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name.astype(str),textposition='top center',
+   customdata=np.stack([cp.Name.astype(str)],axis=-1),
+   hovertemplate='<b>%{customdata[0]}</b><br>CPS facility<extra></extra>',
+   marker={'symbol':'star','size':21,'color':'#FFC02F','allowoverlap':True},name='CPS facilities'))
  for poly in polys:
   xx=[p[0] for p in poly];yy=[p[1] for p in poly];lo,la=transformer.transform(xx,yy)
   fig.add_trace(go.Scattermap(lon=list(lo)+[lo[0]],lat=list(la)+[la[0]],mode='lines',line={'color':'#207BB6','width':3},showlegend=False,hoverinfo='skip',name='Panel outline'))
@@ -352,19 +355,37 @@ def connection_chart(w,g,view='Reservoir → Well → Manifold → CPS',threshol
         hovers.append(f"{row['Level']}: {row['Name']}<br>Capacity gap: {gap:,.1f} mbd<br>Severity: {band}")
     # Colour each connection by the downstream capacity constraint. Well-level links
     # therefore inherit the well's gap severity; facility links inherit facility gap.
-    link_colours=[];link_hover=[]
+    link_colours=[];link_hover=[];link_labels=[]
+    meta_gap={(str(row['Level']),str(row['Name'])):float(row['Gap mbd']) for _,row in meta.iterrows()}
     for _,edge in links.iterrows():
         target=int(edge.target);source=int(edge.source)
+        source_level,source_name=nodes[source];target_level,target_name=nodes[target]
         gap,band,colour=gap_lookup.get(target,(0.0,'No gap','#22A06B'))
-        if nodes[source][0]=='Well' and nodes[target][0]=='Manifold':
+        if source_level=='Well' and target_level=='Manifold':
             gap,band,colour=gap_lookup.get(source,(gap,band,colour))
+        label=''
+        # Numeric gap labels are intentionally restricted to Manifold → CPS links.
+        # Keep manifold and CPS shortfalls separate because they are different constraints.
+        if source_level=='Manifold' and target_level=='CPS':
+            mf_gap_value=meta_gap.get(('Manifold',str(source_name)),0.0)
+            cps_gap_value=meta_gap.get(('CPS',str(target_name)),0.0)
+            active=[v for v in (mf_gap_value,cps_gap_value) if v>0.01]
+            if active:
+                dominant=max(active)
+                band,colour=gap_band(dominant)
+                parts=[]
+                if mf_gap_value>0.01:parts.append(f'MF {mf_gap_value:,.1f}')
+                if cps_gap_value>0.01:parts.append(f'CPS {cps_gap_value:,.1f}')
+                label=' / '.join(parts)
+            gap=max(mf_gap_value,cps_gap_value)
         link_colours.append(colour)
-        link_hover.append(f"Agreed flow: {edge.value:,.1f} mbd<br>Capacity gap: {gap:,.1f} mbd<br>Severity: {band}")
+        link_labels.append(label)
+        link_hover.append(f"Agreed flow: {edge.value:,.1f} mbd<br>Capacity gap: {gap:,.1f} mbd<br>Severity: {band}" + (f"<br>{label} mbd" if label else ''))
     # Preserve true flow hierarchy; link widths show agreed injection and colours show gap severity.
     fig=go.Figure(go.Sankey(arrangement='snap',node={'label':labels,'color':colors,'pad':15,'thickness':19,
         'line':{'color':'#FFFFFF','width':1.2},'customdata':hovers,'hovertemplate':'%{customdata}<extra></extra>'},
         link={'source':links.source,'target':links.target,'value':links.value,'color':link_colours,
-              'customdata':link_hover,'hovertemplate':'%{customdata}<extra></extra>'}))
+              'label':link_labels,'customdata':link_hover,'hovertemplate':'%{customdata}<extra></extra>'}))
     fig.update_layout(title=view,font={'family':font,'size':size},height=max(620,min(1550,450+len(d)*13)),margin=dict(t=70,l=15,r=15,b=25),paper_bgcolor='#F8FBFF')
     return fig,meta
 
