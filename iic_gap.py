@@ -27,8 +27,17 @@ def mf_name(x):
  m=re.search(r'FM\s*0*(\d+)',s)
  return 'FM'+m.group(1).zfill(2) if m else s
 def well_key(x):
- s=str(x).upper().strip().replace('RU-','R-').replace(' ','');m=re.match(r'R-0*(\d+)([A-Z]*)$',s)
- return 'R-'+str(int(m.group(1)))+m.group(2) if m else s
+ # IMPORTANT: RU (South) and R (North) are different well namespaces.
+ # Never collapse RU-XXX into R-XXX: the same number may exist in both fields.
+ s=re.sub(r'\s+', '', str(x).upper().strip()).replace('–','-').replace('—','-')
+ m=re.fullmatch(r'(RU|R)-?0*(\d+)([A-Z]*)',s)
+ return f'{m.group(1)}-{int(m.group(2))}{m.group(3)}' if m else s
+
+def well_region(x):
+ key=well_key(x)
+ if re.fullmatch(r'RU-\d+[A-Z]*',key):return 'South'
+ if re.fullmatch(r'R-\d+[A-Z]*',key):return 'North'
+ return None
 @st.cache_data(show_spinner=False)
 def load_iic(blob):
  x=pd.ExcelFile(io.BytesIO(blob),engine='openpyxl')
@@ -36,6 +45,8 @@ def load_iic(blob):
  d=pd.read_excel(x,sheet_name='Input Summary',header=3,usecols='A:I')
  d.columns=['Well','Status','Reservoir','CPS','Manifold','RMT_OE','Well Constrained','Well Technical','AGREED_TARGET']
  d=d[d.Well.notna()&d.Reservoir.notna()].copy();d.Well=d.Well.astype(str).str.strip().str.upper()
+ # Standardise reservoir labels without changing their meaning or assignments.
+ d['Reservoir']=d.Reservoir.astype(str).str.strip().str.replace(r'\s+',' ',regex=True)
  d.CPS=d.CPS.map(cps_name);d.Manifold=d.Manifold.map(mf_name)
  d.Status=d.Status.fillna('Unknown').astype(str)
  for k in ['RMT_OE','Well Constrained','Well Technical','AGREED_TARGET']:d[k]=pd.to_numeric(d[k],errors='coerce').fillna(0)/1000
@@ -218,16 +229,18 @@ def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,conto
  return fig,d
 
 def region_filter(frame, region):
-    """Filter North (CPS1-5) or South (CPS6-7), retaining PWRI by its source CPS."""
+    """Use the well prefix for well rows; use CPS name only for facility markers."""
     if region == 'All':
         return frame.copy()
+    if 'Well' in frame.columns:
+        # Ru/RU always South, R always North, irrespective of CPS assignment.
+        return frame[frame.Well.map(well_region).eq(region)].copy()
     cps_col = 'CPS' if 'CPS' in frame.columns else ('System' if 'System' in frame.columns else ('Name' if 'Name' in frame.columns else None))
     if cps_col is None:
-        return frame.copy()
+        return frame.iloc[0:0].copy()
     cps = frame[cps_col].map(cps_name)
-    if region == 'North':
-        return frame[cps.isin([f'CPS{i}' for i in range(1, 6)])].copy()
-    return frame[cps.isin(['CPS6', 'CPS7'])].copy()
+    valid = [f'CPS{i}' for i in range(1, 6)] if region == 'North' else ['CPS6','CPS7']
+    return frame[cps.isin(valid)].copy()
 
 def gap_band(value):
     """Consistent capacity-gap severity used by maps and connection diagrams."""
