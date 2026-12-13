@@ -11,8 +11,8 @@ from openpyxl import Workbook
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 st.set_page_config(page_title='IIC Capacity Gap Studio',page_icon='💧',layout='wide')
-st.title('💧 IIC Capacity Gap Studio')
-st.caption('One IIC | Well → Manifold → CPS | Rates in mbd | Optional map inputs')
+st.title('💧 IIC Capacity & Injection Surveillance')
+st.caption('Integrated IIC dashboard  |  Well → Manifold → CPS  |  Rates in mbd')
 GROUPS=[(17,19,'CPS1'),(20,21,'CPS2'),(22,23,'CPS3'),(24,26,'CPS4'),(27,31,'CPS5'),(33,34,'CPS6'),(35,38,'CPS7'),(44,46,'PWRI1')]
 DETAIL=['CPS','Manifold','RMT_OE','RMT_TARGET','WELL_CAPACITY','AGREED_TARGET','MF_CAPACITY','MF_RATE','CPS_CAPACITY','CPS_RATE','IIC','WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT','CPS_GAP_AGREED','CPS_GAP_RMT']
 PALETTES={'Bold':('#ED6854','#245F98'),'Ocean':('#DB5E4C','#174E83'),'Vivid':('#FF694B','#244CC6')}
@@ -208,12 +208,20 @@ def local_map(w,cps,polys,view,bubble_max,color,labels,only_gaps,font,size,conto
   custom=np.stack([d.Well,d.Reservoir,d.CPS,d.WELL_CAPACITY,d.Gap],axis=-1)
   fig.add_trace(go.Scatter(x=d.X,y=d.Y,mode='markers+text' if labels else 'markers',text=d.Well if labels else None,textposition='top center',customdata=custom,
    hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]} / %{customdata[2]}<br>Capacity: %{customdata[3]:,.1f} mbd<br>Gap: %{customdata[4]:,.1f} mbd<extra></extra>',
-   marker={'size':sizes if view=='Capacity bubbles' else np.full(len(d),max(7,bubble_max*.38)),'color':z,'colorscale':'RdYlGn_r' if color=='Gap' else 'Turbo','showscale':True,'colorbar':{'title':{'text':color+' (mbd)','side':'top'},'x':1.02,'len':.70,'thickness':18},'line':{'color':'#183A59','width':.5},'opacity':.83},name='Wells'))
+   marker={'size':sizes if view=='Capacity bubbles' else np.full(len(d),max(7,bubble_max*.38)),'color':z,'colorscale':'RdYlGn_r' if color=='Gap' else 'Turbo','showscale':True,'colorbar':{'title':color+' mbd'},'line':{'color':'#183A59','width':.5},'opacity':.83},name='Wells'))
  else:fig.add_trace(go.Scatter(x=d.X,y=d.Y,mode='markers',marker={'size':4,'color':'#243E5B','opacity':.55},customdata=np.stack([d.Well,d.Gap],axis=-1),hovertemplate='%{customdata[0]}<br>Gap: %{customdata[1]:,.1f}<extra></extra>',showlegend=False))
  if len(cps):
   cp=cps.dropna(subset=['X','Y']);fig.add_trace(go.Scatter(x=cp.X,y=cp.Y,mode='markers+text',text=cp.Name,textposition='top center',name='CPS',marker={'symbol':'star','size':19,'color':'#FFC02F','line':{'color':'#173A5B','width':1.8}}))
- fig.update_layout(template='plotly_white',height=780,font={'family':font,'size':size},margin=dict(t=30,l=15,r=105,b=20),legend={'orientation':'h','y':1.09,'x':0},xaxis={'visible':False},yaxis={'visible':False,'scaleanchor':'x','scaleratio':1},plot_bgcolor='#F8FCFF')
+ fig.update_layout(template='plotly_white',height=780,font={'family':font,'size':size},margin=dict(t=20,l=15,r=15,b=20),xaxis={'visible':False},yaxis={'visible':False,'scaleanchor':'x','scaleratio':1},plot_bgcolor='#F8FCFF')
  return fig,d
+
+def gap_band(value):
+    """Consistent capacity-gap severity used by maps and connection diagrams."""
+    v=max(0.0,float(value) if pd.notna(value) else 0.0)
+    if v <= 0.01: return 'No gap', '#22A06B'
+    if v <= 5: return 'Low (0–5 mbd)', '#F4D35E'
+    if v <= 15: return 'Medium (5–15 mbd)', '#F08A4B'
+    return 'High (>15 mbd)', '#C83E4D'
 
 def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size):
  from pyproj import Transformer
@@ -225,15 +233,16 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size):
   lon,lat=transformer.transform(d.X.to_numpy(),d.Y.to_numpy());d['lon']=lon;d['lat']=lat
   if not (np.isfinite(lon).all() and np.isfinite(lat).all() and np.all(np.abs(lat)<=90)):raise ValueError('Invalid CRS transformation. Check EPSG code.')
   maxcap=max(float(d.WELL_CAPACITY.max()),.01);sizes=5+(bubble_max-5)*np.sqrt(np.maximum(d.WELL_CAPACITY,0)/maxcap)
-  fig.add_trace(go.Scattermap(lon=lon,lat=lat,mode='markers',customdata=np.stack([d.Well,d.Reservoir,d.WELL_CAPACITY,d.Gap],axis=-1),hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Capacity: %{customdata[2]:,.1f}<br>Gap: %{customdata[3]:,.1f}<extra></extra>',marker={'size':sizes,'color':d.Gap,'colorscale':'RdYlGn_r','showscale':True,'colorbar':{'title':{'text':'Gap (mbd)','side':'top'},'x':1.04,'len':.62,'y':.47,'thickness':17},'opacity':.8},name='Wells'))
+  d['Gap band']=d.Gap.map(lambda v:gap_band(v)[0]);d['Gap colour']=d.Gap.map(lambda v:gap_band(v)[1])
+  fig.add_trace(go.Scattermap(lon=lon,lat=lat,mode='markers',customdata=np.stack([d.Well,d.Reservoir,d.WELL_CAPACITY,d.Gap,d['Gap band']],axis=-1),hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<br>Status: %{customdata[4]}<extra></extra>',marker={'size':sizes,'color':d['Gap colour'].tolist(),'opacity':.92,'line':{'color':'#17324D','width':1}},name='Wells'))
  if len(cps):
   cp=cps.dropna(subset=['X','Y']);clon,clat=transformer.transform(cp.X.to_numpy(),cp.Y.to_numpy())
-  fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name,textposition='top center',marker={'size':16,'color':'#FFC02F'},name='★ CPS locations'))
+  fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name,textposition='top center',marker={'size':15,'color':'#FFC02F'},name='CPS ★'))
  for poly in polys:
   xx=[p[0] for p in poly];yy=[p[1] for p in poly];lo,la=transformer.transform(xx,yy)
   fig.add_trace(go.Scattermap(lon=list(lo)+[lo[0]],lat=list(la)+[la[0]],mode='lines',line={'color':'#207BB6','width':3},showlegend=False,hoverinfo='skip'))
  center_lon=float(np.nanmean(lon)) if len(d) else 47.0;center_lat=float(np.nanmean(lat)) if len(d) else 31.0
- fig.update_layout(map={'style':'open-street-map','center':{'lon':center_lon,'lat':center_lat},'zoom':10},height=760,margin=dict(t=15,b=15,l=15,r=100),font={'family':font,'size':size},legend={'orientation':'h','x':0,'y':1.05},paper_bgcolor='#FFFFFF')
+ fig.update_layout(map={'style':'open-street-map','center':{'lon':center_lon,'lat':center_lat},'zoom':10},height=760,margin=dict(t=10,b=10,l=10,r=10),font={'family':font,'size':size})
  return fig
 def connection_data(w,g):
     """Create directed Reservoir > Well > Manifold > CPS links with independent node gaps."""
@@ -266,7 +275,7 @@ def connection_data(w,g):
         meta.append({'Level':level,'Name':key,'Gap mbd':float(deficit)})
     return nodes,linkdf,pd.DataFrame(meta)
 
-def connection_chart(w,g,view='Reservoir → Well → Manifold → CPS',threshold=0,top_wells=45,font='Arial',size=12,color_mode='Capacity',link_opacity=.50):
+def connection_chart(w,g,view='Reservoir → Well → Manifold → CPS',threshold=0,top_wells=45,font='Arial',size=12):
     d=w.copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
     if threshold>0:d=d[d.Gap>=threshold]
     if top_wells:d=d.sort_values('Gap',ascending=False).head(top_wells)
@@ -279,39 +288,29 @@ def connection_chart(w,g,view='Reservoir → Well → Manifold → CPS',threshol
         links['source']=links.source.map(mapping);links['target']=links.target.map(mapping)
         meta=meta.iloc[kept].reset_index(drop=True)
         nodes=[nodes[i] for i in kept]
-    capacity_by_node={}
-    for _,r in d.iterrows():
-        for node in [('Reservoir',str(r.Reservoir)),('Well',str(r.Well)+' | '+str(r.Reservoir)),
-                     ('Manifold',str(r.System)+' / '+str(r['Facility Manifold'])),('CPS',str(r.System))]:
-            capacity_by_node[node]=capacity_by_node.get(node,0.)+float(r.WELL_CAPACITY)
     labels=[];colors=[];hovers=[]
+    gap_lookup={}
     for _,row in meta.iterrows():
         labels.append(row['Name'])
-        gap=float(row['Gap mbd'])
-        if color_mode=='Capacity':
-            cap=capacity_by_node.get((row['Level'],row['Name']),0.)
-            colors.append('#176A9E' if cap>=100 else '#22A2A3' if cap>=30 else '#F3B34D')
-        else:
-            colors.append('#DB4C40' if gap>10 else '#F4B34E' if gap>0 else '#24A877')
-        hovers.append(f"{row['Level']}: {row['Name']}<br>Well capacity sum: {capacity_by_node.get((row['Level'],row['Name']),0.):,.1f} mbd<br>Capacity gap: {gap:,.1f} mbd")
-    # Connection colour is based on agreed flow magnitude or on source-node deficit.
-    maximum=max(float(links.value.max()),.01)
-    link_colors=[]
+        gap=float(row['Gap mbd']); band,colour=gap_band(gap)
+        colors.append(colour);gap_lookup[len(labels)-1]=(gap,band,colour)
+        hovers.append(f"{row['Level']}: {row['Name']}<br>Capacity gap: {gap:,.1f} mbd<br>Severity: {band}")
+    # Colour each connection by the downstream capacity constraint. Well-level links
+    # therefore inherit the well's gap severity; facility links inherit facility gap.
+    link_colours=[];link_hover=[]
     for _,edge in links.iterrows():
-        v=float(edge.value)
-        if color_mode=='Capacity':
-            alpha=.12+link_opacity*(.3+.7*v/maximum)
-            link_colors.append(f'rgba(24,126,210,{min(alpha,.90):.3f})')
-        else:
-            gap=float(meta.iloc[int(edge.source)]['Gap mbd'])
-            rgb='207,73,61' if gap>10 else '238,165,54' if gap>0 else '35,169,116'
-            link_colors.append(f'rgba({rgb},{link_opacity:.3f})')
-    # Preserve true flow hierarchy in the Sankey; edges are based on agreed injection.
-    fig=go.Figure(go.Sankey(arrangement='snap',node={'label':labels,'color':colors,'pad':13,'thickness':17,
-        'line':{'color':'#FFFFFF','width':1},'customdata':hovers,'hovertemplate':'%{customdata}<extra></extra>'},
-        link={'source':links.source,'target':links.target,'value':links.value,'color':link_colors,
-              'hovertemplate':'Agreed flow: %{value:,.1f} mbd<extra></extra>'}))
-    fig.update_layout(title={'text':f'<b>{view}</b>','font':{'size':22,'color':'#173F62'}},font={'family':font,'size':size},height=max(620,min(1550,450+len(d)*13)),margin=dict(t=75,l=20,r=20,b=30),paper_bgcolor='#F8FBFF')
+        target=int(edge.target);source=int(edge.source)
+        gap,band,colour=gap_lookup.get(target,(0.0,'No gap','#22A06B'))
+        if nodes[source][0]=='Well' and nodes[target][0]=='Manifold':
+            gap,band,colour=gap_lookup.get(source,(gap,band,colour))
+        link_colours.append(colour)
+        link_hover.append(f"Agreed flow: {edge.value:,.1f} mbd<br>Capacity gap: {gap:,.1f} mbd<br>Severity: {band}")
+    # Preserve true flow hierarchy; link widths show agreed injection and colours show gap severity.
+    fig=go.Figure(go.Sankey(arrangement='snap',node={'label':labels,'color':colors,'pad':15,'thickness':19,
+        'line':{'color':'#FFFFFF','width':1.2},'customdata':hovers,'hovertemplate':'%{customdata}<extra></extra>'},
+        link={'source':links.source,'target':links.target,'value':links.value,'color':link_colours,
+              'customdata':link_hover,'hovertemplate':'%{customdata}<extra></extra>'}))
+    fig.update_layout(title=view,font={'family':font,'size':size},height=max(620,min(1550,450+len(d)*13)),margin=dict(t=70,l=15,r=15,b=25),paper_bgcolor='#F8FBFF')
     return fig,meta
 
 def project_map_inputs(w,cps,polys,epsg=32638):
@@ -425,14 +424,15 @@ with t7:
     st.plotly_chart(fig,use_container_width=True)
     if shown.empty:st.info('No wells meet the current map filters.')
     if mapview in ['Contour','Saturation / full colour']:st.caption('Interpolated surface is an illustrative spatial estimate within the convex hull of the selected wells, not measured reservoir saturation.')
-    st.markdown('#### Street map background')
-    st.caption('The coordinate system is fixed to EPSG:32638. Geographic conversion is applied to bubbles, gap colours, contour, filled distribution and panel outlines.')
-    use_world=st.checkbox('Show OpenStreetMap streets',value=True)
+    st.markdown('#### Street map · OpenStreetMap')
+    st.caption('Road and street tiles are rendered beneath the wells and facility overlays. Zoom and pan to inspect individual well locations; click a marker for capacity and gap details. Coordinates are interpreted as EPSG:32638 (UTM zone 38N).')
+    use_world=st.checkbox('Show street-level OpenStreetMap',value=True)
     if use_world:
      try:
       # Geographic basemap uses the original projected coordinates; transforms exactly once.
       world=world_map(raw_mapped,raw_cps,raw_polys,32638,bubble,only,font,size)
       st.plotly_chart(world,use_container_width=True)
+      st.markdown('**Well capacity-gap legend** · 🟢 No gap (≤0.01 mbd) · 🟡 Low (0–5 mbd) · 🟠 Medium (5–15 mbd) · 🔴 High (>15 mbd)')
       if mapview in ['Contour','Saturation / full colour']:
        st.caption('The selected contour/distribution is displayed above in geographic longitude/latitude. Road tiles are shown separately because Plotly Cartesian contours cannot be overlaid directly on a tiled map.')
      except Exception as e:st.warning(f'Basemap unavailable: {e}')
@@ -461,19 +461,17 @@ with t8:
  col1,col2=st.columns(2)
  min_gap=col1.number_input('Minimum well gap to show (mbd)',min_value=0.,value=0.,step=1.,key='conn_gap')
  top_wells=col2.slider('Maximum wells in sketch',10,200,45,5,key='conn_top')
- col3,col4=st.columns(2)
- connection_color=col3.selectbox('Colour connections by',['Capacity','Deficit'],key='conn_color')
- opacity=col4.slider('Connection colour intensity',.15,.9,.55,.05,key='conn_opacity')
  if len(sub):
-  chart,meta=connection_chart(sub,g,view,min_gap,top_wells,font,size,connection_color,opacity)
+  chart,meta=connection_chart(sub,g,view,min_gap,top_wells,font,size)
   if chart is None:st.info('No wells match the selected minimum gap.')
   else:
    st.plotly_chart(chart,use_container_width=True)
+   st.markdown('**Capacity-gap legend** · 🟢 No gap (≤0.01) · 🟡 Low (0–5 mbd) · 🟠 Medium (5–15 mbd) · 🔴 High (>15 mbd)')
    st.markdown('#### Node deficits')
    st.dataframe(meta.sort_values('Gap mbd',ascending=False),hide_index=True,use_container_width=True)
    st.download_button('⬇ Download connection gaps',meta.to_csv(index=False),file_name='IIC_well_connections.csv',mime='text/csv')
  else:st.info('No matching connections.')
- st.caption('Capacity colour: blue/teal for larger well-capacity sums, amber for smaller. Deficit colour: red for large gap, amber for small gap, green for none. Well deficit = max(0, RMT+OE − well capacity). Manifold and CPS deficits are their respective shortfalls to RMT+OE. Connections reflect the Input Summary mapping; line widths reflect agreed target, not gap size. Facility deficits are calculated on the full selected IIC, not inferred from a truncated connection sketch.')
+ st.caption('Well deficit = max(0, RMT+OE − well capacity). Manifold and CPS deficits are their respective shortfalls to RMT+OE. Connections reflect the Input Summary mapping; line widths reflect agreed target, not gap size. Facility deficits are calculated on the full selected IIC, not inferred from a truncated connection sketch.')
 
 with st.expander('Definitions and limitations'):
  st.markdown('''- RMT_TARGET = RMT_OE × 0.86 for North CPS1–5, × 0.90 for South CPS6–7 by default. PWRI follows source CPS. Factors are editable.
