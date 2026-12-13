@@ -234,7 +234,7 @@ def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size):
   if not (np.isfinite(lon).all() and np.isfinite(lat).all() and np.all(np.abs(lat)<=90)):raise ValueError('Invalid CRS transformation. Check EPSG code.')
   maxcap=max(float(d.WELL_CAPACITY.max()),.01);sizes=5+(bubble_max-5)*np.sqrt(np.maximum(d.WELL_CAPACITY,0)/maxcap)
   d['Gap band']=d.Gap.map(lambda v:gap_band(v)[0]);d['Gap colour']=d.Gap.map(lambda v:gap_band(v)[1])
-  fig.add_trace(go.Scattermap(lon=lon,lat=lat,mode='markers',customdata=np.stack([d.Well,d.Reservoir,d.WELL_CAPACITY,d.Gap,d['Gap band']],axis=-1),hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<br>Status: %{customdata[4]}<extra></extra>',marker={'size':sizes,'color':d['Gap colour'].tolist(),'opacity':.92,'line':{'color':'#17324D','width':1}},name='Wells'))
+  fig.add_trace(go.Scattermap(lon=lon,lat=lat,mode='markers',customdata=np.stack([d.Well,d.Reservoir,d.WELL_CAPACITY,d.Gap,d['Gap band']],axis=-1),hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<br>Status: %{customdata[4]}<extra></extra>',marker={'size':sizes,'color':d['Gap colour'].tolist(),'opacity':.92},name='Wells'))
  if len(cps):
   cp=cps.dropna(subset=['X','Y']);clon,clat=transformer.transform(cp.X.to_numpy(),cp.Y.to_numpy())
   fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name,textposition='top center',marker={'size':15,'color':'#FFC02F'},name='CPS ★'))
