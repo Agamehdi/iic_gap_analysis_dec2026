@@ -235,27 +235,65 @@ def gap_band(value):
     if v <= 15: return 'Medium (5–15 mbd)', '#F08A4B'
     return 'High (>15 mbd)', '#C83E4D'
 
-def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False):
+def world_map(w,cps,polys,epsg,bubble_max,only_gaps,font,size,labels=False,
+              map_view='Capacity bubbles',colour_by='Gap',contour_radius=28):
+ """Street basemap with selectable well bubbles, gap colours and interpolated intensity layers."""
  from pyproj import Transformer
  transformer=Transformer.from_crs(f'EPSG:{epsg}','EPSG:4326',always_xy=True)
  d=w.dropna(subset=['X','Y']).copy();d['Gap']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY)
  if only_gaps:d=d[d.Gap>0.00001]
- fig=go.Figure()
+ fig=go.Figure();lon=np.array([]);lat=np.array([])
  if len(d):
   lon,lat=transformer.transform(d.X.to_numpy(),d.Y.to_numpy());d['lon']=lon;d['lat']=lat
-  if not (np.isfinite(lon).all() and np.isfinite(lat).all() and np.all(np.abs(lat)<=90)):raise ValueError('Invalid CRS transformation. Check EPSG code.')
-  maxcap=max(float(d.WELL_CAPACITY.max()),.01);sizes=5+(bubble_max-5)*np.sqrt(np.maximum(d.WELL_CAPACITY,0)/maxcap)
+  if not (np.isfinite(lon).all() and np.isfinite(lat).all() and np.all(np.abs(lat)<=90)):
+   raise ValueError('Invalid CRS transformation. Check EPSG code.')
   d['Gap band']=d.Gap.map(lambda v:gap_band(v)[0]);d['Gap colour']=d.Gap.map(lambda v:gap_band(v)[1])
-  fig.add_trace(go.Scattermap(lon=lon,lat=lat,mode='markers+text' if labels else 'markers',text=d.Well if labels else None,textposition='top center',customdata=np.stack([d.Well,d.Reservoir,d.WELL_CAPACITY,d.Gap,d['Gap band']],axis=-1),hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<br>Status: %{customdata[4]}<extra></extra>',marker={'size':sizes,'color':d['Gap colour'].tolist(),'opacity':.92},name='Wells'))
+  value_col={'Gap':'Gap','Well capacity':'WELL_CAPACITY','RMT + OE':'RMT_OE'}[colour_by]
+  maxcap=max(float(d.WELL_CAPACITY.max()),.01)
+  sizes=6+(bubble_max-6)*np.sqrt(np.maximum(d.WELL_CAPACITY,0)/maxcap)
+  if map_view in ['Contour','Saturation fill']:
+   # Density layer is a spatially smoothed visualisation of the selected well metric.
+   fig.add_trace(go.Densitymap(lon=lon,lat=lat,z=d[value_col],radius=contour_radius,
+    colorscale='RdYlGn_r' if colour_by=='Gap' else 'Turbo',showscale=True,
+    colorbar={'title':value_col+' (mbd)'},opacity=.68,name='Interpolated '+value_col,
+    hovertemplate='Interpolated '+value_col+': %{z:,.1f} mbd<extra></extra>'))
+   # Keep individual well points available for inspection on top of the filled surface.
+   fig.add_trace(go.Scattermap(lon=lon,lat=lat,mode='markers',customdata=np.stack([d.Well,d.Reservoir,d.WELL_CAPACITY,d.Gap,d['Gap band']],axis=-1),
+    hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<br>Status: %{customdata[4]}<extra></extra>',
+    marker={'size':6,'color':'#243E5B','opacity':.55},name='Well locations'))
+  elif map_view=='Gap colours':
+   for band,colour in [('No gap','#22A06B'),('Low (0–5 mbd)','#F4D35E'),('Medium (5–15 mbd)','#F08A4B'),('High (>15 mbd)','#C83E4D')]:
+    part=d[d['Gap band']==band]
+    if part.empty:continue
+    fig.add_trace(go.Scattermap(lon=part.lon,lat=part.lat,mode='markers'+('+text' if labels else ''),
+     text=part.Well if labels else None,textposition='top center',
+     customdata=np.stack([part.Well,part.Reservoir,part.WELL_CAPACITY,part.Gap],axis=-1),
+     hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<extra></extra>',
+     marker={'size':np.maximum(7,bubble_max*.34),'color':colour,'opacity':.88},name=band))
+  else:
+   for band,colour in [('No gap','#22A06B'),('Low (0–5 mbd)','#F4D35E'),('Medium (5–15 mbd)','#F08A4B'),('High (>15 mbd)','#C83E4D')]:
+    part=d[d['Gap band']==band]
+    if part.empty:continue
+    part_sizes=sizes[d.index.get_indexer(part.index)]
+    fig.add_trace(go.Scattermap(lon=part.lon,lat=part.lat,mode='markers'+('+text' if labels else ''),
+     text=part.Well if labels else None,textposition='top center',
+     customdata=np.stack([part.Well,part.Reservoir,part.WELL_CAPACITY,part.Gap],axis=-1),
+     hovertemplate='<b>%{customdata[0]}</b><br>%{customdata[1]}<br>Well capacity: %{customdata[2]:,.1f} mbd<br>Capacity gap: %{customdata[3]:,.1f} mbd<extra></extra>',
+     marker={'size':part_sizes,'color':colour,'opacity':.88},name=band))
  if len(cps):
   cp=cps.dropna(subset=['X','Y']);clon,clat=transformer.transform(cp.X.to_numpy(),cp.Y.to_numpy())
-  fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name,textposition='top center',marker={'size':15,'color':'#FFC02F'},name='CPS ★'))
+  fig.add_trace(go.Scattermap(lon=clon,lat=clat,mode='markers+text',text=cp.Name,textposition='top center',
+   marker={'size':15,'color':'#FFC02F'},name='CPS'))
  for poly in polys:
   xx=[p[0] for p in poly];yy=[p[1] for p in poly];lo,la=transformer.transform(xx,yy)
-  fig.add_trace(go.Scattermap(lon=list(lo)+[lo[0]],lat=list(la)+[la[0]],mode='lines',line={'color':'#207BB6','width':3},showlegend=False,hoverinfo='skip'))
+  fig.add_trace(go.Scattermap(lon=list(lo)+[lo[0]],lat=list(la)+[la[0]],mode='lines',line={'color':'#207BB6','width':3},showlegend=False,hoverinfo='skip',name='Panel outline'))
  center_lon=float(np.nanmean(lon)) if len(d) else 47.0;center_lat=float(np.nanmean(lat)) if len(d) else 31.0
- fig.update_layout(map={'style':'open-street-map','center':{'lon':center_lon,'lat':center_lat},'zoom':10},height=760,margin=dict(t=10,b=10,l=10,r=10),font={'family':font,'size':size})
+ fig.update_layout(map={'style':'open-street-map','center':{'lon':center_lon,'lat':center_lat},'zoom':10},
+  height=760,margin=dict(t=10,b=10,l=10,r=10),font={'family':font,'size':size},
+  legend={'title':'Well capacity gap','orientation':'h','yanchor':'bottom','y':0.01,'xanchor':'left','x':0.01},
+  uirevision='iic-street-map')
  return fig
+
 def connection_data(w,g):
     """Create directed Reservoir > Well > Manifold > CPS links with independent node gaps."""
     d=w.copy()
@@ -517,6 +555,15 @@ with t9:
   if conn_sys!='All':combo_raw=combo_raw[combo_raw.System==conn_sys]
   combo_cps=region_filter(raw_cps,combo_area)
   if conn_sys!='All' and len(combo_cps) and 'Name' in combo_cps:combo_cps=combo_cps[combo_cps.Name.astype(str)==conn_sys]
+  st.markdown('#### Geographic map controls')
+  mc1,mc2,mc3,mc4=st.columns(4)
+  combo_map_view=mc1.selectbox('Map version',['Capacity bubbles','Gap colours','Contour','Saturation fill'],key='combo_map_version')
+  combo_colour=mc2.selectbox('Fill / intensity colour',['Gap','Well capacity','RMT + OE'],key='combo_map_colour')
+  combo_bubble=mc3.slider('Maximum bubble size',10,85,34,key='combo_bubble_size')
+  combo_gap_only=mc4.checkbox('Show gaps only',value=False,key='combo_gap_only')
+  mc5,mc6=st.columns(2)
+  combo_labels=mc5.checkbox('Show well labels',False,key='combo_well_labels')
+  combo_radius=mc6.slider('Contour / fill radius',8,60,28,key='combo_fill_radius')
   left,right=st.columns([1,1],gap='large')
   with left:
    st.markdown('#### Well → Manifold → CPS connections')
@@ -529,10 +576,11 @@ with t9:
   with right:
    st.markdown('#### Well locations')
    try:
-    combo_map=world_map(combo_raw,combo_cps,raw_polys,32638,34,False,font,size,False)
+    combo_map=world_map(combo_raw,combo_cps,raw_polys,32638,combo_bubble,combo_gap_only,font,size,combo_labels,
+                        combo_map_view,combo_colour,combo_radius)
     combo_map.update_layout(height=720,margin=dict(t=10,b=10,l=10,r=10))
     st.plotly_chart(combo_map,use_container_width=True)
-    st.markdown('🟢 No gap · 🟡 Low · 🟠 Medium · 🔴 High')
+    st.caption('Gap legend: green = no gap; yellow = low (0–5 mbd); orange = medium (5–15 mbd); red = high (>15 mbd). Contour and saturation-fill modes are interpolated visual proxies from well data, not measured saturation.')
    except Exception as e:st.warning(f'Combined street map unavailable: {e}')
   if combo_chart is not None:
    with st.expander('Connection node gap details'):
