@@ -64,10 +64,10 @@ def load_iic(blob):
     caps.append({'CPS':cps,'Manifold':mf,'MF Capacity':pd.to_numeric(z.iloc[15],errors='coerce') if len(z)>15 else np.nan,'CPS Capacity':pd.to_numeric(z.iloc[10],errors='coerce') if row==start and len(z)>10 else np.nan})
  return d,pd.DataFrame(caps,columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
 def add_targets(w,north,south):
- d=w.copy();d['RMT_TARGET']=d.RMT_OE*np.where(d.CPS.isin(['CPS6','CPS7']),south,north);return d
+ d=w.copy();factors=np.where(d.CPS.isin(['CPS6','CPS7']),south,north);d['RMT_TARGET']=d.RMT_OE*factors;d['RMT']=d.RMT_OE/factors;return d
 def gap_table(w,caps):
  d=w.copy();d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.RMT_OE)
- m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
+ m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
  lim=caps.groupby(['CPS','Manifold'],as_index=False).agg({'MF Capacity':'max','CPS Capacity':'max'}) if len(caps) else pd.DataFrame(columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
  m=m.merge(lim,on=['CPS','Manifold'],how='left',validate='one_to_one').rename(columns={'MF Capacity':'MF_CAPACITY','CPS Capacity':'CPS_CAPACITY'})
  m['MF_RATE']=np.minimum(m.AGREED_TARGET,m.MF_CAPACITY.fillna(np.inf));m['MF_GAP_AGREED']=-np.maximum(0,m.AGREED_TARGET-m.MF_CAPACITY.fillna(np.inf));m['MF_GAP_RMT']=-np.maximum(0,m.RMT_OE-m.MF_CAPACITY.fillna(np.inf))
@@ -498,11 +498,13 @@ def project_map_inputs(w,cps,polys,epsg=32638):
 
 with st.sidebar:
  st.header('📁 IIC');uploaded=st.file_uploader('Full IIC workbook',type=['xlsx'])
- starting_label=st.selectbox('Starting point for Gap Bridge and Flying Bricks',['RMT + OE','RMT_Targ'],index=0);starting_col='RMT_OE' if starting_label=='RMT + OE' else 'RMT_TARGET'
+ starting_label=st.selectbox('Starting point for Gap Bridge and Flying Bricks',['RMT_OE','RMT'],index=0);starting_col=starting_label
  st.subheader('RMT Target');north=st.number_input('North CPS1–5',value=.86,step=.01);south=st.number_input('South CPS6–7',value=.90,step=.01)
  st.subheader('🎨 Appearance');font=st.selectbox('Font',['Arial','Verdana','Tahoma','Georgia']);size=st.slider('Font size',10,20,13);palette=st.selectbox('Flying Bricks palette',list(PALETTES))
 if uploaded is None:st.info('Upload an IIC workbook. Map files are optional.');st.stop()
-try:wells,caps=load_iic(uploaded.getvalue());wells=add_targets(wells,north,south)
+try:
+ if north<=0 or south<=0:raise ValueError('North and South factors must be greater than zero')
+ wells,caps=load_iic(uploaded.getvalue());wells=add_targets(wells,north,south)
 except Exception as e:st.error(str(e));st.stop()
 with st.sidebar:
  st.subheader('Facility limits');caps=st.data_editor(caps,num_rows='dynamic',hide_index=True,use_container_width=True)
