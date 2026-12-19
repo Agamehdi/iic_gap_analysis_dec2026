@@ -498,7 +498,6 @@ def project_map_inputs(w,cps,polys,epsg=32638):
 
 with st.sidebar:
  st.header('📁 IIC');uploaded=st.file_uploader('Full IIC workbook',type=['xlsx'])
- starting_label=st.selectbox('Starting point for Gap Bridge and Flying Bricks',['RMT_OE','RMT'],index=0);starting_col=starting_label
  st.subheader('RMT Target');north=st.number_input('North CPS1–5',value=.86,step=.01);south=st.number_input('South CPS6–7',value=.90,step=.01)
  st.subheader('🎨 Appearance');font=st.selectbox('Font',['Arial','Verdana','Tahoma','Georgia']);size=st.slider('Font size',10,20,13);palette=st.selectbox('Flying Bricks palette',list(PALETTES))
 if uploaded is None:st.info('Upload an IIC workbook. Map files are optional.');st.stop()
@@ -527,11 +526,11 @@ with t1:
  st.download_button('⬇ Excel Gap Table',export_excel(g,d,caps),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
  st.caption(f'RMT_TARGET = RMT_OE × {north:.2f} (CPS1–5), × {south:.2f} (CPS6–7). PWRI follows source CPS.')
 with t10:
- c1,c2=st.columns([1,1]);scope=c1.selectbox('Scope',['All IIC']+sorted(g.CPS.dropna().unique()),key='gb_scope');unit=c2.radio('Units',['mbd',f'% of {starting_label}'],horizontal=True,key='gb_unit')
+ c1,c2=st.columns([1,1]);scope=c1.selectbox('Scope',['All IIC']+sorted(g.CPS.dropna().unique()),key='gb_scope');starting_label=c2.radio('Starting point',['RMT Net','RMT_OE'],index=1,horizontal=True,key='gb_start');starting_col='RMT' if starting_label=='RMT Net' else 'RMT_OE'
  sc=None if scope=='All IIC' else scope;dd=g if sc is None else g[g.CPS==sc];gd,g1,g2,g3,gf=gap_chain(dd,starting_col);gt=gd-gf;gm=gd or 1
  st.markdown(f'### {scope.upper()} GAP BRIDGE')
- for col,(name,val) in zip(st.columns(4),[('Gap 1 · Well capacity',g1),('Gap 2 · Manifold',g2),('Gap 3 · CPS',g3),('Total gap',gt)]):col.metric(name,f'{gsnap(val):,.1f} mbd',f'{gsnap(100*val/gm):.1f}% of RMT + OE',delta_color='off')
- st.plotly_chart(gap_bridge(g,font,size,unit!='mbd',sc,starting_col,starting_label),use_container_width=True)
+ for col,(name,val) in zip(st.columns(4),[('Gap 1 · Well capacity',g1),('Gap 2 · Manifold',g2),('Gap 3 · CPS',g3),('Total gap',gt)]):col.metric(name,f'{gsnap(val):,.1f} mbd',f'{gsnap(100*val/gm):.1f}% of {starting_label}',delta_color='off')
+ st.plotly_chart(gap_bridge(g,font,size,False,sc,starting_col,starting_label),use_container_width=True)
  st.dataframe(pd.DataFrame({'Step':[starting_label,'Gap 1 · Well capacity','Gap 2 · Manifold','Gap 3 · CPS','Final IIC'],'mbd':[gd]+[gsnap(-x) for x in (g1,g2,g3)]+[gf],f'% of {starting_label}':[100]+[gsnap(-100*x/gm) for x in (g1,g2,g3)]+[100*gf/gm]}).round(1),hide_index=True,use_container_width=True)
  st.caption(f'Gaps are sequential: Gap 1 = {starting_label} − Agreed target (wells), Gap 2 = Agreed target − Manifold rate, Gap 3 = Manifold rate − CPS rate (Final IIC). They add up to {starting_label} − Final IIC. The "to RMT+OE" columns in the Gap TABLE measure each facility on its own, so they are not additive.')
 with t2:
