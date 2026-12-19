@@ -64,7 +64,7 @@ def load_iic(blob):
     caps.append({'CPS':cps,'Manifold':mf,'MF Capacity':pd.to_numeric(z.iloc[15],errors='coerce') if len(z)>15 else np.nan,'CPS Capacity':pd.to_numeric(z.iloc[10],errors='coerce') if row==start and len(z)>10 else np.nan})
  return d,pd.DataFrame(caps,columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
 def add_targets(w,north,south):
- d=w.copy();factors=np.where(d.CPS.isin(['CPS6','CPS7']),south,north);d['RMT_TARGET']=d.RMT_OE*factors;d['RMT']=d.RMT_OE/factors;return d
+ d=w.copy();factors=np.where(d.CPS.isin(['CPS6','CPS7']),south,north);d['RMT_TARGET']=d.RMT_OE*factors;d['RMT']=d.RMT_OE*factors;return d
 def gap_table(w,caps):
  d=w.copy();d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.RMT_OE)
  m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
