@@ -64,7 +64,7 @@ def load_iic(blob):
     caps.append({'CPS':cps,'Manifold':mf,'MF Capacity':pd.to_numeric(z.iloc[15],errors='coerce') if len(z)>15 else np.nan,'CPS Capacity':pd.to_numeric(z.iloc[10],errors='coerce') if row==start and len(z)>10 else np.nan})
  return d,pd.DataFrame(caps,columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
 def add_targets(w,north,south):
- d=w.copy();factors=np.where(d.CPS.isin(['CPS6','CPS7']),south,north);d['RMT_TARGET']=d.RMT_OE*factors;d['RMT']=d.RMT_OE*factors;return d
+ d=w.copy();f=np.where(d.CPS.isin(['CPS6','CPS7']),south,north);d['RMT_TARGET']=d.RMT_OE*f;d['RMT']=d.RMT_OE*f;return d
 def gap_table(w,caps):
  d=w.copy();d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.RMT_OE)
  m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
@@ -142,48 +142,53 @@ def allocate(w,g):
  d['MF allocated']=(d.MF_RATE*d.AGREED_TARGET/d.groupby(keys).AGREED_TARGET.transform('sum').replace(0,np.nan)).fillna(0)
  d['CPS allocated']=(d['MF allocated']*d.CPS_RATE/d.groupby('System')['MF allocated'].transform('sum').replace(0,np.nan)).fillna(0)
  return d
-def stages(d,starting_col="RMT_OE"):return [float(d[starting_col].sum()),float(d.AGREED_TARGET.sum()),float(d['MF allocated'].sum()),float(d['CPS allocated'].sum()),float(d['CPS allocated'].sum())]
-def bricks(vals,title,font,size,palette,starting_label="RMT + OE"):
+def stages(d):return [float(d.RMT_OE.sum()),float(d.AGREED_TARGET.sum()),float(d['MF allocated'].sum()),float(d['CPS allocated'].sum()),float(d['CPS allocated'].sum())]
+def bricks(vals,title,font,size,palette):
  first,agreed,mf,cps,final=vals;loss,blue=PALETTES[palette]
  changes=[first,agreed-first,mf-agreed,cps-mf,final]
- fig=go.Figure(go.Waterfall(x=[starting_label,'Well / Agreed','Manifold','CPS','Final IIC'],measure=['absolute','relative','relative','relative','total'],y=changes,
+ fig=go.Figure(go.Waterfall(x=['RMT + OE','Well / Agreed','Manifold','CPS','Final IIC'],measure=['absolute','relative','relative','relative','total'],y=changes,
   text=[f'{first:,.1f}']+[f'{v:+,.1f}' for v in changes[1:4]]+[f'{final:,.1f}'],textposition='outside',textfont={'size':size+3,'color':'#173F62'},
   decreasing={'marker':{'color':loss,'line':{'color':'#18324B','width':1.4}}},increasing={'marker':{'color':'#10A97B'}},totals={'marker':{'color':blue,'line':{'color':'#18324B','width':1.4}}},connector={'line':{'color':'#A1B5C7','width':2}}))
  fig.update_layout(template='plotly_white',height=550,font={'family':font,'size':size+1},margin=dict(t=45,l=55,r=30,b=55),yaxis_title='Injection (mbd)',showlegend=False)
  fig.update_yaxes(gridcolor='#E6EDF3',zeroline=False);return fig
 GAP_COLORS=('#E08A1E','#8E62A6','#C83E4D')
 def gsnap(v):return 0.0 if abs(v)<.05 else v
-def gap_chain(g,starting_col="RMT_OE"):
+def gap_chain(g,basis="RMT_OE"):
  """Sequential gaps: Gap 1 wells, Gap 2 manifold, Gap 3 CPS. They add up to RMT+OE minus final IIC."""
- c=g.drop_duplicates('CPS');demand=float(g[starting_col].sum());agreed=float(g.AGREED_TARGET.sum());mf=float(g.MF_RATE.sum());final=float(c.CPS_RATE.sum())
+ c=g.drop_duplicates('CPS');demand=float(g[basis].sum());agreed=float(g.AGREED_TARGET.sum());mf=float(g.MF_RATE.sum());final=float(c.CPS_RATE.sum())
  return demand,demand-agreed,agreed-mf,mf-final,final
-def gap_split(g,by,starting_col="RMT_OE"):
+def gap_split(g,by,basis="RMT_OE"):
  """Gap 1/2/3 per CPS (by='CPS') or per manifold (by='Manifold'). Gap 3 is a CPS-level limit, so it is only split by CPS."""
- d=g.assign(G1=g[starting_col]-g.AGREED_TARGET,G2=g.AGREED_TARGET-g.MF_RATE)
+ d=g.assign(G1=g[basis]-g.AGREED_TARGET,G2=g.AGREED_TARGET-g.MF_RATE)
  if by=='CPS':
   r=d.groupby('CPS',as_index=False).agg(G1=('G1','sum'),G2=('G2','sum'),avail=('MF_RATE','sum'))
   r=r.merge(g.drop_duplicates('CPS')[['CPS','CPS_RATE']],on='CPS',how='left');r['G3']=r.avail-r.CPS_RATE.fillna(r.avail);r['Name']=r.CPS
  else:
   r=d[['Manifold','G1','G2']].copy();r['G3']=0.0;r['Name']=d.Manifold
  r['Total']=r.G1+r.G2+r.G3;return r[['Name','G1','G2','G3','Total']]
-def gap_bridge(g,font,size,pct=False,cps=None,starting_col="RMT_OE",starting_label="RMT + OE"):
- """Gap bridge ({starting_label} > Gap 1 wells > Gap 2 manifold > Gap 3 CPS > final IIC) plus a stacked view of where each gap sits."""
+def gap_bridge(g,font,size,pct=False,cps=None,basis="RMT_OE",catchup=False):
+ """Gap bridge (RMT+OE > Gap 1 wells > Gap 2 manifold > Gap 3 CPS > final IIC) plus a stacked view of where each gap sits."""
  from plotly.subplots import make_subplots
  d=g if cps is None else g[g.CPS==cps]
- demand,g1,g2,g3,final=gap_chain(d,starting_col);tot=demand-final;dm=demand or 1;k=100/dm if pct else 1;u='%' if pct else 'mbd'
- r=gap_split(d,'CPS' if cps is None else 'Manifold',starting_col).sort_values('Total')
+ demand,g1,g2,g3,final=gap_chain(d,basis);tot=demand-final;dm=demand or 1;k=100/dm if pct else 1;u='%' if pct else 'mbd'
+ r=gap_split(d,'CPS' if cps is None else 'Manifold',basis).sort_values('Total')
  lv=[demand,demand-g1,demand-g1-g2,final]
  base=[0]+[min(lv[i],lv[i+1])*k for i in range(3)]+[0];top=[demand*k]+[max(lv[i],lv[i+1])*k for i in range(3)]+[final*k]
  fmt=lambda v:f'{v*k:,.1f}'+('%' if pct else '')
  gl=lambda v:('0.0' if gsnap(v*k)==0 else f'{-v*k:+,.1f}')+('%' if pct else f'<br>({100*gsnap(v)/dm:.1f}%)')
  lab=[fmt(demand)]+[gl(v) for v in (g1,g2,g3)]+[fmt(final)+('' if pct else f'<br>({100*final/dm:.1f}%)')]
- names=[f'{starting_label}<br>demand','<b>Gap 1</b><br>Well capacity','<b>Gap 2</b><br>Manifold','<b>Gap 3</b><br>CPS','Final<br>IIC']
- fig=make_subplots(rows=1,cols=2,column_widths=[.5,.5],horizontal_spacing=.1,subplot_titles=(f'<b>Gap bridge</b>: from {starting_label} demand to final IIC'+(f' ({cps})' if cps else ''),'<b>Where is the gap?</b> by '+('CPS' if cps is None else 'manifold')+f' ({u})'))
+ names=[('RMT Net<br>demand' if basis=='RMT' else 'RMT_OE<br>demand'),'<b>Gap 1</b><br>Well capacity','<b>Gap 2</b><br>Manifold','<b>Gap 3</b><br>CPS','Final<br>IIC']
+ fig=make_subplots(rows=1,cols=2,column_widths=[.5,.5],horizontal_spacing=.1,subplot_titles=(f'<b>Gap bridge</b>: from {"RMT Net" if basis=="RMT" else "RMT_OE"} demand to final IIC'+(f' ({cps})' if cps else ''),'<b>Where is the gap?</b> by '+('CPS' if cps is None else 'manifold')+f' ({u})'))
  fig.add_trace(go.Bar(x=names,y=[t-b for t,b in zip(top,base)],base=base,marker={'color':['#2F6FB5',*GAP_COLORS,'#10A97B'],'line':{'color':'#18324B','width':1.2}},text=lab,textposition='outside',cliponaxis=False,textfont={'size':size,'color':'#173F62'},showlegend=False,hoverinfo='skip'),row=1,col=1)
  for i,v in enumerate(lv[:3]):fig.add_shape(type='line',x0=i+.4,x1=i+.6,y0=v*k,y1=v*k,line={'color':'#A1B5C7','width':2},row=1,col=1)
- span=max(tot,demand*.02,1e-6);lo=max(0,final-.45*span)*k;hi=(demand+.35*span)*k
- fig.update_yaxes(range=[lo,hi],title=f'Share of {starting_label} (%)' if pct else 'Injection (mbd)',gridcolor='#E6EDF3',row=1,col=1)
- head=(f'{tot*k:,.1f}% of {starting_label}' if pct else f'{tot:,.1f} mbd ({100*tot/dm:.1f}% of {starting_label})')
+ span=max(tot,demand*.02,1e-6);lo=max(0,final-.45*span)*k;hi=(max(demand,float(d.RMT_OE.sum()) if catchup else demand)+.35*span)*k
+ if catchup:
+  oe=float(d.RMT_OE.sum());net=demand;diff=max(0,oe-net)
+  if diff>0:
+   fig.add_shape(type='rect',x0=-.39,x1=.39,y0=net*k,y1=oe*k,xref='x',yref='y',line=dict(color='#B60D65',width=2.5,dash='dash'),fillcolor='rgba(182,13,101,0.07)',layer='above')
+   fig.add_annotation(x=0,y=(net+diff/2)*k,xref='x',yref='y',text=f'RMT Catch Up<br>+{diff:,.1f} mbd',showarrow=False,font=dict(size=size-1,color='#A50B5C'),bgcolor='rgba(255,255,255,0.75)')
+ fig.update_yaxes(range=[lo,hi],title='Share of RMT+OE (%)' if pct else 'Injection (mbd)',gridcolor='#E6EDF3',row=1,col=1)
+ head=(f'{tot*k:,.1f}% of RMT+OE' if pct else f'{tot:,.1f} mbd ({100*tot/dm:.1f}% of RMT+OE)')
  note=f'<b>Total gap {head}</b><br>Gap 1 is {100*g1/tot:.0f}% of it' if tot>1e-9 else '<b>No gap</b>'
  if lo>0:note+=f'<br><i>Axis starts at {lo:,.0f} {u}</i>'
  fig.add_annotation(x=1,y=1,xref='x domain',yref='y domain',yshift=-6,showarrow=False,xanchor='right',yanchor='top',align='left',text=note,font={'size':size-1,'color':'#173F62'},bgcolor='#F4F8FB',bordercolor='#C9D6E0',row=1,col=1)
@@ -193,7 +198,7 @@ def gap_bridge(g,font,size,pct=False,cps=None,starting_col="RMT_OE",starting_lab
   v=r[f'G{j+1}']*k
   fig.add_trace(go.Bar(y=r.Name,x=v,orientation='h',name=nm,marker={'color':GAP_COLORS[j],'line':{'color':'#18324B','width':.8}},text=[f'{x:,.1f}' if x>=.07*mx else '' for x in v],textposition='inside',insidetextanchor='middle',textfont={'color':'white','size':size-1}),row=1,col=2)
  fig.add_trace(go.Scatter(y=r.Name,x=r.Total*k+.015*mx,mode='text',text=[f'<b>{gsnap(x*k):,.1f}</b>' for x in r.Total],textposition='middle right',textfont={'size':size,'color':'#173F62'},showlegend=False,hoverinfo='skip'),row=1,col=2)
- fig.update_xaxes(range=[0,mx*1.22],title=f'Gap vs {starting_label} ({u})',gridcolor='#E6EDF3',row=1,col=2)
+ fig.update_xaxes(range=[0,mx*1.22],title=f'Gap vs RMT Net ({u})' if basis=='RMT' else f'Gap vs RMT_OE ({u})',gridcolor='#E6EDF3',row=1,col=2)
  if cps is not None and g3>.05:fig.add_annotation(x=1,y=0,xref='x2 domain',yref='y2 domain',xanchor='right',yanchor='bottom',showarrow=False,align='right',text=f'Gap 3 (CPS limit) = {fmt(g3)}<br>shared by the whole CPS',font={'size':size-1,'color':GAP_COLORS[2]})
  fig.update_layout(template='plotly_white',barmode='stack',height=600,font={'family':font,'size':size},margin=dict(t=70,l=60,r=30,b=90),legend={'orientation':'h','x':.52,'y':-.16,'traceorder':'normal'});return fig
 SCALES2={'Green → Red':[[0,'#35C878'],[.3,'#B9E79D'],[.55,'#F7D26A'],[1,'#BA1234']],'Rainbow':'Turbo','Reds':'Reds','Viridis':'Viridis','Blue → Red':'RdBu_r'}
@@ -501,9 +506,7 @@ with st.sidebar:
  st.subheader('RMT Target');north=st.number_input('North CPS1–5',value=.86,step=.01);south=st.number_input('South CPS6–7',value=.90,step=.01)
  st.subheader('🎨 Appearance');font=st.selectbox('Font',['Arial','Verdana','Tahoma','Georgia']);size=st.slider('Font size',10,20,13);palette=st.selectbox('Flying Bricks palette',list(PALETTES))
 if uploaded is None:st.info('Upload an IIC workbook. Map files are optional.');st.stop()
-try:
- if north<=0 or south<=0:raise ValueError('North and South factors must be greater than zero')
- wells,caps=load_iic(uploaded.getvalue());wells=add_targets(wells,north,south)
+try:wells,caps=load_iic(uploaded.getvalue());wells=add_targets(wells,north,south)
 except Exception as e:st.error(str(e));st.stop()
 with st.sidebar:
  st.subheader('Facility limits');caps=st.data_editor(caps,num_rows='dynamic',hide_index=True,use_container_width=True)
@@ -526,25 +529,25 @@ with t1:
  st.download_button('⬇ Excel Gap Table',export_excel(g,d,caps),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
  st.caption(f'RMT_TARGET = RMT_OE × {north:.2f} (CPS1–5), × {south:.2f} (CPS6–7). PWRI follows source CPS.')
 with t10:
- c1,c2=st.columns([1,1]);scope=c1.selectbox('Scope',['All IIC']+sorted(g.CPS.dropna().unique()),key='gb_scope');starting_label=c2.radio('Starting point',['RMT Net','RMT_OE'],index=1,horizontal=True,key='gb_start');starting_col='RMT' if starting_label=='RMT Net' else 'RMT_OE'
- sc=None if scope=='All IIC' else scope;dd=g if sc is None else g[g.CPS==sc];gd,g1,g2,g3,gf=gap_chain(dd,starting_col);gt=gd-gf;gm=gd or 1
+ c1,c2=st.columns([1,1]);scope=c1.selectbox('Scope',['All IIC']+sorted(g.CPS.dropna().unique()),key='gb_scope');choice=c2.radio('Starting point',['RMT Net','RMT_OE','RMT Net + RMT_OE'],index=1,horizontal=True,key='gb_basis');basis='RMT_OE' if choice=='RMT_OE' else 'RMT';catchup=choice=='RMT Net + RMT_OE';label='RMT Net' if basis=='RMT' else 'RMT_OE'
+ sc=None if scope=='All IIC' else scope;dd=g if sc is None else g[g.CPS==sc];gd,g1,g2,g3,gf=gap_chain(dd,basis);gt=gd-gf;gm=gd or 1
  st.markdown(f'### {scope.upper()} GAP BRIDGE')
- for col,(name,val) in zip(st.columns(4),[('Gap 1 · Well capacity',g1),('Gap 2 · Manifold',g2),('Gap 3 · CPS',g3),('Total gap',gt)]):col.metric(name,f'{gsnap(val):,.1f} mbd',f'{gsnap(100*val/gm):.1f}% of {starting_label}',delta_color='off')
- st.plotly_chart(gap_bridge(g,font,size,False,sc,starting_col,starting_label),use_container_width=True)
- st.dataframe(pd.DataFrame({'Step':[starting_label,'Gap 1 · Well capacity','Gap 2 · Manifold','Gap 3 · CPS','Final IIC'],'mbd':[gd]+[gsnap(-x) for x in (g1,g2,g3)]+[gf],f'% of {starting_label}':[100]+[gsnap(-100*x/gm) for x in (g1,g2,g3)]+[100*gf/gm]}).round(1),hide_index=True,use_container_width=True)
- st.caption(f'Gaps are sequential: Gap 1 = {starting_label} − Agreed target (wells), Gap 2 = Agreed target − Manifold rate, Gap 3 = Manifold rate − CPS rate (Final IIC). They add up to {starting_label} − Final IIC. The "to RMT+OE" columns in the Gap TABLE measure each facility on its own, so they are not additive.')
+ for col,(name,val) in zip(st.columns(4),[('Gap 1 · Well capacity',g1),('Gap 2 · Manifold',g2),('Gap 3 · CPS',g3),('Total gap',gt)]):col.metric(name,f'{gsnap(val):,.1f} mbd',f'{gsnap(100*val/gm):.1f}% of {label}',delta_color='off')
+ st.plotly_chart(gap_bridge(g,font,size,False,sc,basis,catchup),use_container_width=True)
+ st.dataframe(pd.DataFrame({'Step':[label,'Gap 1 · Well capacity','Gap 2 · Manifold','Gap 3 · CPS','Final IIC'],'mbd':[gd]+[gsnap(-x) for x in (g1,g2,g3)]+[gf],f'% of {label}':[100]+[gsnap(-100*x/gm) for x in (g1,g2,g3)]+[100*gf/gm]}).round(1),hide_index=True,use_container_width=True)
+ st.caption(f'Gaps are sequential: Gap 1 = {label} − Agreed target (wells), Gap 2 = Agreed target − Manifold rate, Gap 3 = Manifold rate − CPS rate (Final IIC). They add up to {label} − Final IIC. The "to RMT+OE" columns in the Gap TABLE measure each facility on its own, so they are not additive.')
 with t2:
  level=st.radio('Flying Bricks for',['All IIC','CPS','Manifold','Reservoir'],horizontal=True);a=allocate(d,g)
  if level=='All IIC':sub=a;title='IIC'
  elif level=='CPS':choice=st.selectbox('CPS',sorted(a.System.unique()));sub=a[a.System==choice];title=choice
  elif level=='Manifold':choice=st.selectbox('Manifold',sorted((a.System+' / '+a['Facility Manifold']).unique()));sub=a[(a.System+' / '+a['Facility Manifold'])==choice];title=choice
  else:choice=st.selectbox('Reservoir',sorted(a.Reservoir.unique()));sub=a[a.Reservoir==choice];title=choice
- vals=stages(sub,starting_col);loss=vals[0]-vals[-1];pct=100*loss/vals[0] if vals[0] else 0
+ vals=stages(sub);loss=vals[0]-vals[-1];pct=100*loss/vals[0] if vals[0] else 0
  st.markdown(f'### {title.upper()} FLYING BRICKS')
  st.caption('Injection capacity reconciliation')
- k1,k2=st.columns([1,1]);k1.markdown(f'<div style="font-size:28px;font-weight:800;color:#E76855">{loss:,.1f} mbd reduction</div>',unsafe_allow_html=True);k2.markdown(f'<div style="font-size:24px;font-weight:700;color:#526D88">{pct:.1f}% below {starting_label}</div>',unsafe_allow_html=True)
- st.plotly_chart(bricks(vals,title,font,size,palette,starting_label),use_container_width=True)
- st.info(f'Well capacity: {sub.WELL_CAPACITY.sum():,.1f} | {starting_label}: {vals[0]:,.1f} | Agreed: {vals[1]:,.1f} | Manifold: {vals[2]:,.1f} | Final IIC: {vals[-1]:,.1f} mbd')
+ k1,k2=st.columns([1,1]);k1.markdown(f'<div style="font-size:28px;font-weight:800;color:#E76855">{loss:,.1f} mbd reduction</div>',unsafe_allow_html=True);k2.markdown(f'<div style="font-size:24px;font-weight:700;color:#526D88">{pct:.1f}% below RMT + OE</div>',unsafe_allow_html=True)
+ st.plotly_chart(bricks(vals,title,font,size,palette),use_container_width=True)
+ st.info(f'Well capacity: {sub.WELL_CAPACITY.sum():,.1f} | RMT+OE: {vals[0]:,.1f} | Agreed: {vals[1]:,.1f} | Manifold: {vals[2]:,.1f} | Final IIC: {vals[-1]:,.1f} mbd')
  if level!='All IIC':st.caption('Shared facilities are allocated proportionally to wells; this is a diagnostic attribution.')
 with t3:
  basis=st.radio('Gap benchmark',['RMT + OE','Agreed target'],horizontal=True);mc='MF_GAP_RMT' if basis=='RMT + OE' else 'MF_GAP_AGREED';cc='CPS_GAP_RMT' if basis=='RMT + OE' else 'CPS_GAP_AGREED'
