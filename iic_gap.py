@@ -151,63 +151,52 @@ def bricks(vals,title,font,size,palette):
   decreasing={'marker':{'color':loss,'line':{'color':'#18324B','width':1.4}}},increasing={'marker':{'color':'#10A97B'}},totals={'marker':{'color':blue,'line':{'color':'#18324B','width':1.4}}},connector={'line':{'color':'#A1B5C7','width':2}}))
  fig.update_layout(template='plotly_white',height=550,font={'family':font,'size':size+1},margin=dict(t=45,l=55,r=30,b=55),yaxis_title='Injection (mbd)',showlegend=False)
  fig.update_yaxes(gridcolor='#E6EDF3',zeroline=False);return fig
-SCALES2={'Green → Red':[[0,'#35C878'],[.3,'#B9E79D'],[.55,'#F7D26A'],[1,'#BA1234']],'Rainbow':'Turbo','Reds':'Reds','Viridis':'Viridis','Blue → Red':'RdBu_r'}
-def gap_bridge_ownership(w,g,selected,font,size):
- """Reconciled, incremental stage changes using existing allocation methodology."""
- a=allocate(w,g)
- if selected!='All IIC':a=a[a.System==selected].copy()
- if a.empty:return None,None
- first=float(a.RMT_OE.sum());agreed=float(a.AGREED_TARGET.sum())
- mf=float(a['MF allocated'].sum());final=float(a['CPS allocated'].sum())
- losses=[first-agreed,agreed-mf,mf-final]
- total_loss=first-final
+GAP_COLORS=('#E08A1E','#8E62A6','#C83E4D')
+def gsnap(v):return 0.0 if abs(v)<.05 else v
+def gap_chain(g):
+ """Sequential gaps: Gap 1 wells, Gap 2 manifold, Gap 3 CPS. They add up to RMT+OE minus final IIC."""
+ c=g.drop_duplicates('CPS');demand=float(g.RMT_OE.sum());agreed=float(g.AGREED_TARGET.sum());mf=float(g.MF_RATE.sum());final=float(c.CPS_RATE.sum())
+ return demand,demand-agreed,agreed-mf,mf-final,final
+def gap_split(g,by):
+ """Gap 1/2/3 per CPS (by='CPS') or per manifold (by='Manifold'). Gap 3 is a CPS-level limit, so it is only split by CPS."""
+ d=g.assign(G1=g.RMT_OE-g.AGREED_TARGET,G2=g.AGREED_TARGET-g.MF_RATE)
+ if by=='CPS':
+  r=d.groupby('CPS',as_index=False).agg(G1=('G1','sum'),G2=('G2','sum'),avail=('MF_RATE','sum'))
+  r=r.merge(g.drop_duplicates('CPS')[['CPS','CPS_RATE']],on='CPS',how='left');r['G3']=r.avail-r.CPS_RATE.fillna(r.avail);r['Name']=r.CPS
+ else:
+  r=d[['Manifold','G1','G2']].copy();r['G3']=0.0;r['Name']=d.Manifold
+ r['Total']=r.G1+r.G2+r.G3;return r[['Name','G1','G2','G3','Total']]
+def gap_bridge(g,font,size,pct=False,cps=None):
+ """Gap bridge (RMT+OE > Gap 1 wells > Gap 2 manifold > Gap 3 CPS > final IIC) plus a stacked view of where each gap sits."""
  from plotly.subplots import make_subplots
- fig=make_subplots(rows=1,cols=2,column_widths=[.53,.47],horizontal_spacing=.13,
-  subplot_titles=('Gap bridge: RMT+OE demand to final IIC','Where is the gap? by CPS (mbd)'),
-  specs=[[{'type':'waterfall'},{'type':'xy'}]])
- colors=['#D98C37','#8663A7','#B94A56']
- fig.add_trace(go.Waterfall(x=['RMT+OE<br>demand','Gap 1<br>Well capacity','Gap 2<br>Manifold','Gap 3<br>CPS','Final<br>IIC'],
-  measure=['absolute','relative','relative','relative','total'],
-  y=[first,-losses[0],-losses[1],-losses[2],final],
-  text=[f'{first:,.1f}',*[f'{-v:+,.1f}' for v in losses],f'{final:,.1f}'],
-  textposition='outside',textfont={'size':max(11,size-1),'color':'#25486C'},
-  decreasing={'marker':{'color':'#D98C37','line':{'color':'#2D4B67','width':1}}},
-  increasing={'marker':{'color':'#399D78'}},totals={'marker':{'color':'#4475B3'}},
-  connector={'line':{'color':'#A9B6C4','width':1.5}},showlegend=False),row=1,col=1)
- # Derive the right-hand breakdown from the same well-level allocation as the bridge.
- rows=[]
- for cps,part in a.groupby('System',sort=False):
-  v0=float(part.RMT_OE.sum());v1=float(part.AGREED_TARGET.sum())
-  v2=float(part['MF allocated'].sum());v3=float(part['CPS allocated'].sum())
-  rows.append((cps,v0-v1,v1-v2,v2-v3,v0-v3))
- breakdown=pd.DataFrame(rows,columns=['CPS','Gap 1 Well','Gap 2 Manifold','Gap 3 CPS','Total gap'])
- breakdown=breakdown.sort_values('Total gap',ascending=True)
- for column,color,label in zip(['Gap 1 Well','Gap 2 Manifold','Gap 3 CPS'],colors,
-                                ['Gap 1  Well capacity','Gap 2  Manifold','Gap 3  CPS']):
-  values=breakdown[column].to_numpy()
-  fig.add_trace(go.Bar(y=breakdown.CPS,x=values,orientation='h',name=label,
-   marker={'color':color,'line':{'color':'#FFFFFF','width':.7}},
-   text=[f'{v:,.1f}' if abs(v)>=3 else '' for v in values],textposition='inside',
-   insidetextanchor='middle',textfont={'color':'white','size':max(10,size-2)},
-   hovertemplate='%{y}<br>'+label+': %{x:,.1f} mbd<extra></extra>'),row=1,col=2)
- for _,r in breakdown.iterrows():
-  fig.add_annotation(x=r['Total gap'],y=r.CPS,text=f"  {r['Total gap']:,.1f}",
-   showarrow=False,xanchor='left',font={'color':'#25486C','size':max(10,size-2)},xref='x2',yref='y2')
- fig.update_layout(barmode='relative',template='plotly_white',height=610,
-  font={'family':font,'size':size},margin=dict(t=100,b=105,l=65,r=75),
-  legend={'orientation':'h','x':.74,'xanchor':'center','y':-.17},
-  title={'text':f'Injection gap and ownership | {selected}','x':.5,'font':{'size':size+6}},
-  annotations=list(fig.layout.annotations)+[
-   dict(x=.12,y=-.17,xref='paper',yref='paper',text='RMT + BMT',showarrow=False,font={'size':size+2,'color':'#138BB7'}),
-   dict(x=.37,y=-.17,xref='paper',yref='paper',text='OPS',showarrow=False,font={'size':size+2,'color':'#E47738'}),
-   dict(x=.51,y=1.06,xref='paper',yref='paper',showarrow=False,xanchor='right',
-    text=f'Total gap <b>{total_loss:,.1f} mbd</b> ({100*total_loss/first:.1f}% of RMT+OE)' if first else 'No RMT+OE demand',
-    font={'size':max(10,size-2),'color':'#25486C'})])
- fig.update_yaxes(title_text='Injection (mbd)',gridcolor='#E6EDF3',row=1,col=1)
- fig.update_xaxes(title_text='Gap vs RMT+OE (mbd)',gridcolor='#E6EDF3',row=1,col=2)
- fig.update_yaxes(title_text=None,row=1,col=2)
- return fig,breakdown
-
+ d=g if cps is None else g[g.CPS==cps]
+ demand,g1,g2,g3,final=gap_chain(d);tot=demand-final;dm=demand or 1;k=100/dm if pct else 1;u='%' if pct else 'mbd'
+ r=gap_split(d,'CPS' if cps is None else 'Manifold').sort_values('Total')
+ lv=[demand,demand-g1,demand-g1-g2,final]
+ base=[0]+[min(lv[i],lv[i+1])*k for i in range(3)]+[0];top=[demand*k]+[max(lv[i],lv[i+1])*k for i in range(3)]+[final*k]
+ fmt=lambda v:f'{v*k:,.1f}'+('%' if pct else '')
+ gl=lambda v:('0.0' if gsnap(v*k)==0 else f'{-v*k:+,.1f}')+('%' if pct else f'<br>({100*gsnap(v)/dm:.1f}%)')
+ lab=[fmt(demand)]+[gl(v) for v in (g1,g2,g3)]+[fmt(final)+('' if pct else f'<br>({100*final/dm:.1f}%)')]
+ names=['RMT+OE<br>demand','<b>Gap 1</b><br>Well capacity','<b>Gap 2</b><br>Manifold','<b>Gap 3</b><br>CPS','Final<br>IIC']
+ fig=make_subplots(rows=1,cols=2,column_widths=[.5,.5],horizontal_spacing=.1,subplot_titles=('<b>Gap bridge</b>: from RMT+OE demand to final IIC'+(f' ({cps})' if cps else ''),'<b>Where is the gap?</b> by '+('CPS' if cps is None else 'manifold')+f' ({u})'))
+ fig.add_trace(go.Bar(x=names,y=[t-b for t,b in zip(top,base)],base=base,marker={'color':['#2F6FB5',*GAP_COLORS,'#10A97B'],'line':{'color':'#18324B','width':1.2}},text=lab,textposition='outside',cliponaxis=False,textfont={'size':size,'color':'#173F62'},showlegend=False,hoverinfo='skip'),row=1,col=1)
+ for i,v in enumerate(lv[:3]):fig.add_shape(type='line',x0=i+.4,x1=i+.6,y0=v*k,y1=v*k,line={'color':'#A1B5C7','width':2},row=1,col=1)
+ span=max(tot,demand*.02,1e-6);lo=max(0,final-.45*span)*k;hi=(demand+.35*span)*k
+ fig.update_yaxes(range=[lo,hi],title='Share of RMT+OE (%)' if pct else 'Injection (mbd)',gridcolor='#E6EDF3',row=1,col=1)
+ head=(f'{tot*k:,.1f}% of RMT+OE' if pct else f'{tot:,.1f} mbd ({100*tot/dm:.1f}% of RMT+OE)')
+ note=f'<b>Total gap {head}</b><br>Gap 1 is {100*g1/tot:.0f}% of it' if tot>1e-9 else '<b>No gap</b>'
+ if lo>0:note+=f'<br><i>Axis starts at {lo:,.0f} {u}</i>'
+ fig.add_annotation(x=1,y=1,xref='x domain',yref='y domain',yshift=-6,showarrow=False,xanchor='right',yanchor='top',align='left',text=note,font={'size':size-1,'color':'#173F62'},bgcolor='#F4F8FB',bordercolor='#C9D6E0',row=1,col=1)
+ mx=max(float(r.Total.max())*k,1e-6) if len(r) else 1
+ for j,nm in enumerate(['Gap 1  Well capacity','Gap 2  Manifold','Gap 3  CPS']):
+  if j==2 and cps is not None:continue
+  v=r[f'G{j+1}']*k
+  fig.add_trace(go.Bar(y=r.Name,x=v,orientation='h',name=nm,marker={'color':GAP_COLORS[j],'line':{'color':'#18324B','width':.8}},text=[f'{x:,.1f}' if x>=.07*mx else '' for x in v],textposition='inside',insidetextanchor='middle',textfont={'color':'white','size':size-1}),row=1,col=2)
+ fig.add_trace(go.Scatter(y=r.Name,x=r.Total*k+.015*mx,mode='text',text=[f'<b>{gsnap(x*k):,.1f}</b>' for x in r.Total],textposition='middle right',textfont={'size':size,'color':'#173F62'},showlegend=False,hoverinfo='skip'),row=1,col=2)
+ fig.update_xaxes(range=[0,mx*1.22],title=f'Gap vs RMT+OE ({u})',gridcolor='#E6EDF3',row=1,col=2)
+ if cps is not None and g3>.05:fig.add_annotation(x=1,y=0,xref='x2 domain',yref='y2 domain',xanchor='right',yanchor='bottom',showarrow=False,align='right',text=f'Gap 3 (CPS limit) = {fmt(g3)}<br>shared by the whole CPS',font={'size':size-1,'color':GAP_COLORS[2]})
+ fig.update_layout(template='plotly_white',barmode='stack',height=600,font={'family':font,'size':size},margin=dict(t=70,l=60,r=30,b=90),legend={'orientation':'h','x':.52,'y':-.16,'traceorder':'normal'});return fig
+SCALES2={'Green → Red':[[0,'#35C878'],[.3,'#B9E79D'],[.55,'#F7D26A'],[1,'#BA1234']],'Rainbow':'Turbo','Reds':'Reds','Viridis':'Viridis','Blue → Red':'RdBu_r'}
 def tree_chart(w,hierarchy,metric,area,scheme,zmin,zmax,mode,reverse,font,size):
  d=w.copy();d['Gap mbd']=np.maximum(0,d.RMT_OE-d.WELL_CAPACITY);d['Agreed gap mbd']=np.maximum(0,d.RMT_OE-d.AGREED_TARGET)
  d['Gap %']=np.where(d.RMT_OE>0,100*d['Gap mbd']/d.RMT_OE,0);d['Shortfall']=d[metric];d['Area']=np.maximum(d[area],.01)
@@ -528,12 +517,20 @@ g=gap_table(d,caps);t=total(g)
 if res or sy or mf:st.warning('Filtered wells are assessed against full facility limits. Clear filters for system-wide conclusions.')
 if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():st.warning('Some facility limits are missing and treated as unconstrained.')
 for col,(name,val) in zip(st.columns(5),[('RMT + OE',t['RMT_OE']),('RMT target',t['RMT_TARGET']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('Final IIC',t['IIC'])]):col.metric(name,f'{val:,.1f} mbd')
-t1,t2,t3,t4,t5,t6,t7,t8,t9,t10=st.tabs(['📋 Capacity Gap TABLE','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap','🟩 Well Treemap','🗺️ Maps','🔗 Well Connection','🗺️🔗 Connection + Map','📊 Gap Bridge & Ownership'])
+t1,t10,t2,t3,t4,t5,t6,t7,t8,t9=st.tabs(['📋 Capacity Gap TABLE','🧩 Gap Bridge','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap','🟩 Well Treemap','🗺️ Maps','🔗 Well Connection','🗺️🔗 Connection + Map'])
 with t1:
  label=st.text_input('Gap analysis date',value='2027-12-31');h=html_gap(g,label,font,size);components.html(h,height=min(1100,180+len(g)*38),scrolling=True)
  st.download_button('⬇ HTML Gap Table',h,file_name='IIC_Gap_Table.html',mime='text/html')
  st.download_button('⬇ Excel Gap Table',export_excel(g,d,caps),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
  st.caption(f'RMT_TARGET = RMT_OE × {north:.2f} (CPS1–5), × {south:.2f} (CPS6–7). PWRI follows source CPS.')
+with t10:
+ c1,c2=st.columns([1,1]);scope=c1.selectbox('Scope',['All IIC']+sorted(g.CPS.dropna().unique()),key='gb_scope');unit=c2.radio('Units',['mbd','% of RMT + OE'],horizontal=True,key='gb_unit')
+ sc=None if scope=='All IIC' else scope;dd=g if sc is None else g[g.CPS==sc];gd,g1,g2,g3,gf=gap_chain(dd);gt=gd-gf;gm=gd or 1
+ st.markdown(f'### {scope.upper()} GAP BRIDGE')
+ for col,(name,val) in zip(st.columns(4),[('Gap 1 · Well capacity',g1),('Gap 2 · Manifold',g2),('Gap 3 · CPS',g3),('Total gap',gt)]):col.metric(name,f'{gsnap(val):,.1f} mbd',f'{gsnap(100*val/gm):.1f}% of RMT + OE',delta_color='off')
+ st.plotly_chart(gap_bridge(g,font,size,unit!='mbd',sc),use_container_width=True)
+ st.dataframe(pd.DataFrame({'Step':['RMT + OE','Gap 1 · Well capacity','Gap 2 · Manifold','Gap 3 · CPS','Final IIC'],'mbd':[gd]+[gsnap(-x) for x in (g1,g2,g3)]+[gf],'% of RMT + OE':[100]+[gsnap(-100*x/gm) for x in (g1,g2,g3)]+[100*gf/gm]}).round(1),hide_index=True,use_container_width=True)
+ st.caption('Gaps are sequential: Gap 1 = RMT+OE − Agreed target (wells), Gap 2 = Agreed target − Manifold rate, Gap 3 = Manifold rate − CPS rate (Final IIC). They add up to RMT+OE − Final IIC. The "to RMT+OE" columns in the Gap TABLE measure each facility on its own, so they are not additive.')
 with t2:
  level=st.radio('Flying Bricks for',['All IIC','CPS','Manifold','Reservoir'],horizontal=True);a=allocate(d,g)
  if level=='All IIC':sub=a;title='IIC'
@@ -720,16 +717,6 @@ with t9:
     st.download_button('⬇ Download combined-view connection data',combo_meta.to_csv(index=False),file_name='IIC_connection_map_gaps.csv',mime='text/csv')
 
 
-with t10:
- st.subheader('📊 Injection Gap Bridge & Ownership')
- st.caption('Reconciled injection losses: RMT+OE → agreed well injection → manifold-limited → CPS-limited final IIC. All values in mbd.')
- selected_gap=st.selectbox('Show capacity gap for',['All IIC']+sorted(d.System.unique()),key='bridge_cps')
- bridge_fig,bridge_data=gap_bridge_ownership(d,g,selected_gap,font,size)
- if bridge_fig is not None:
-  st.plotly_chart(bridge_fig,use_container_width=True)
-  st.caption('Gap 1 = RMT+OE minus agreed injection (well/agreement stage); Gap 2 = agreed minus manifold allocation; Gap 3 = manifold allocation minus CPS allocation. These are incremental changes, not the gross capacity deficits in the gap table. Negative Gap 1 means agreed injection exceeds RMT+OE for that CPS.')
-  st.download_button('⬇ Download gap bridge breakdown',bridge_data.to_csv(index=False),file_name='IIC_Gap_Bridge_by_CPS.csv',mime='text/csv')
- else:st.info('No data available for this selection.')
 with st.expander('Definitions and limitations'):
  st.markdown('''- RMT_TARGET = RMT_OE × 0.86 for North CPS1–5, × 0.90 for South CPS6–7 by default. PWRI follows source CPS. Factors are editable.
 - Well constraint = min(0, Well Capacity − RMT+OE) per well. MF/CPS shortfalls use respective physical limits; CPS counted once.
