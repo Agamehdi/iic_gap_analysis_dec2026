@@ -68,8 +68,11 @@ def add_targets(w,north,south):
 def gap_table(w,caps,basis='RMT_OE'):
  """basis = demand column the 'to RMT' gaps are measured against: 'RMT_OE' or 'RMT' (RMT Net = RMT_TARGET).
  Column names (WELL_GAP, MF_GAP_RMT, CPS_GAP_RMT) are kept so every other tab keeps working."""
- d=w.copy();d['DEMAND']=d[basis];d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.DEMAND)+0.0
- m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),DEMAND=('DEMAND','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
+ d=w.copy();d['DEMAND']=d[basis]
+ m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),DEMAND=('DEMAND','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
+ # Gap 1 (wells) = Agreed target − demand basis, per manifold. Not clipped, so the column total
+ # reconciles exactly with the Gap Bridge: demand − Agreed. Positive = agreed above demand.
+ m['WELL_GAP']=m.AGREED_TARGET-m.DEMAND+0.0
  lim=caps.groupby(['CPS','Manifold'],as_index=False).agg({'MF Capacity':'max','CPS Capacity':'max'}) if len(caps) else pd.DataFrame(columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
  m=m.merge(lim,on=['CPS','Manifold'],how='left',validate='one_to_one').rename(columns={'MF Capacity':'MF_CAPACITY','CPS Capacity':'CPS_CAPACITY'})
  # "+0.0" turns IEEE negative zero (-0.0) into 0.0, so tables never show "-0.0".
@@ -113,7 +116,9 @@ def html_gap(g,label,font,size,basis='RMT_OE'):
   return '<td'+(f' rowspan="{span}"' if span>1 else '')+(f' class="{cls}"' if cls else '')+'>'+(raw if raw is not None else num(v))+'</td>'
  def gtd(v,k,span=1,cls=''):
   s=gap_severity(v)
-  if not s:return td(v,('gap '+cls).strip(),span)
+  if not s:
+   if pd.notna(v) and v>=.05:return td(None,('gap pos '+cls).strip(),span,f'+{v:,.1f}')
+   return td(v,('gap '+cls).strip(),span)
   col,lvl=s;p=min(100,100*abs(v)/mx[k])
   return '<td'+(f' rowspan="{span}"' if span>1 else '')+f' class="gap {lvl} {cls}" style="background:linear-gradient(to left,{col}66 {p:.0f}%,transparent {p:.0f}%)">{num(v)}</td>'
  tag='<span class="tag">Δ basis</span>'
@@ -123,7 +128,7 @@ def html_gap(g,label,font,size,basis='RMT_OE'):
   ('RMT + OE<small>RMT_OE</small>'+(tag if dcol=='RMT_OE' else ''),'cres'+(' basis' if dcol=='RMT_OE' else '')),
   ('Well<br>capacity','cwell sep'),('Agreed<br>target','cwell'),('Max manifold<br>capacity','cmf sep'),('Manifold<br>inj. rate','cmf'),
   ('Max CPS<br>capacity','ccps sep'),('CPS<br>inj. rate','ccps'),('IIC','cfin sep'),('High<br>gap','cgap sep'),
-  (f'Well constraint<br>to {bl}','cgap'),('MF shortfall<br>to Agreed','cgap'),(f'MF shortfall<br>to {bl}','cgap'),('CPS shortfall<br>to Agreed','cgap'),(f'CPS shortfall<br>to {bl}','cgap')]
+  (f'Well gap<br>Agreed − {bl}','cgap'),('MF shortfall<br>to Agreed','cgap'),(f'MF shortfall<br>to {bl}','cgap'),('CPS shortfall<br>to Agreed','cgap'),(f'CPS shortfall<br>to {bl}','cgap')]
  head='<tr class="grp">'+''.join(f'<th colspan="{n}" class="{c}">{x}</th>' for x,n,c in groups)+'</tr>'
  head+='<tr class="cols">'+''.join(f'<th class="{c}">{x}</th>' for x,c in cols)+'</tr>'
  b=lambda k:' basis' if k==dcol else ''
@@ -145,10 +150,10 @@ def html_gap(g,label,font,size,basis='RMT_OE'):
  demand=t[dcol];final=t['IIC'];gap=demand-final;pct=100*gap/demand if demand else 0
  kpis=[(f'{bl} demand',f'{demand:,.1f}','mbd · Δ basis'),('Agreed target',f'{t["AGREED_TARGET"]:,.1f}',f'{100*t["AGREED_TARGET"]/demand if demand else 0:.1f}% of {bl}'),
   ('Final IIC',f'{final:,.1f}',f'{100*final/demand if demand else 0:.1f}% of {bl}'),('Total gap to IIC',f'{gap:,.1f}',f'{pct:.1f}% of {bl}'),
-  (f'Well constraint vs {bl}',f'{t["WELL_GAP"]:,.1f}','sum of manifold rows'),(f'CPS shortfall vs {bl}',f'{t["CPS_GAP_RMT"]:,.1f}','each CPS counted once')]
+  (f'Well gap (Agreed − {bl})',f'{t["WELL_GAP"]:,.1f}','= Gap 1 in Gap Bridge'),(f'CPS shortfall vs {bl}',f'{t["CPS_GAP_RMT"]:,.1f}','each CPS counted once')]
  kp='<div class="kpis">'+''.join(f'<div class="kpi{" warn" if j==3 else ""}"><div class="l">{a}</div><div class="v">{v}</div><div class="s">{s}</div></div>' for j,(a,v,s) in enumerate(kpis))+'</div>'
  legend=('<div class="legend"><span><i style="background:#F5D27199"></i>Low (&lt; 8)</span><span><i style="background:#F0A23B99"></i>Medium (8–25)</span>'
-  '<span><i style="background:#D6454199"></i>High (≥ 25 mbd)</span><span><span class="badge">HIGH</span> well constraint &gt; 10 mbd</span>'
+  '<span><i style="background:#D6454199"></i>High (≥ 25 mbd)</span><span><span class="badge">HIGH</span> well gap &gt; 10 mbd · green + = agreed above demand</span>'
   f'<span class="note">Bar length = gap relative to the largest in its column. Gaps are capacity − {bl}; Agreed columns do not depend on the basis.</span></div>')
  css=f'''<style>
 *{{box-sizing:border-box}}body{{margin:0;font-family:{font},'Segoe UI',sans-serif;font-size:{size}px;color:#1C2B3A;background:#fff}}
@@ -175,7 +180,7 @@ tbody tr:hover td:not(.grpc){{background-color:#EEF5FC}}
 td.cps{{font-weight:700;color:#12304D;background:#F1F5F9!important;border-left:4px solid #2F6FB5;vertical-align:middle}}
 td.mf{{font-weight:600;color:#3A4E63}}td.grpc{{vertical-align:middle;background-color:#FBFCFD}}
 td.basis{{background-color:#FFF8E5!important;font-weight:600}}td.iic{{font-weight:700;color:#0B7A55;background-color:#F0FAF5!important}}td.cap{{color:#55687B}}
-td.gap{{font-weight:500}}td.gap.low{{color:#6E5600}}td.gap.med{{color:#7A3E00;font-weight:600}}td.gap.high{{color:#8F1712;font-weight:700}}
+td.gap{{font-weight:500}}td.gap.pos{{color:#0B7A55}}td.gap.low{{color:#6E5600}}td.gap.med{{color:#7A3E00;font-weight:600}}td.gap.high{{color:#8F1712;font-weight:700}}
 .zero{{color:#A9B6C3}}.na{{color:#C3CDD7}}
 .badge{{display:inline-block;background:#D64541;color:#fff;font-size:.72em;font-weight:700;letter-spacing:.06em;padding:2px 8px;border-radius:999px}}
 tr.total td{{position:sticky;bottom:0;z-index:2;background:#12304D!important;color:#fff;font-weight:700;border-top:2px solid #0A1E31;padding:10px}}tr.total td.tg{{color:#FFB3A6}}tr.total .zero{{color:#8FA5BA}}
@@ -189,7 +194,7 @@ def export_excel(g,w,caps,basis='RMT_OE'):
  bl,dcol=basis_names(basis)
  head={'CPS':'CPS','Manifold':'Manifold','RMT_OE':'RMT + OE\n(RMT_OE)','RMT_TARGET':'RMT Net\n(RMT_TARGET)','WELL_CAPACITY':'Well capacity','AGREED_TARGET':'Agreed target',
   'MF_CAPACITY':'Max manifold capacity','MF_RATE':'Manifold injection rate','CPS_CAPACITY':'Max CPS capacity','CPS_RATE':'CPS injection rate','IIC':'IIC',
-  'WELL_GAP':f'Well constraint to {bl}','MF_GAP_AGREED':'MF shortfall to Agreed','MF_GAP_RMT':f'MF shortfall to {bl}','CPS_GAP_AGREED':'CPS shortfall to Agreed','CPS_GAP_RMT':f'CPS shortfall to {bl}'}
+  'WELL_GAP':f'Well gap (Agreed − {bl})','MF_GAP_AGREED':'MF shortfall to Agreed','MF_GAP_RMT':f'MF shortfall to {bl}','CPS_GAP_AGREED':'CPS shortfall to Agreed','CPS_GAP_RMT':f'CPS shortfall to {bl}'}
  def xl_heat(v):
   s=gap_severity(v);return 'FFFFFF' if not s else {'low':'FCEFC7','med':'F8D49A','high':'EFA7A2'}[s[1]]
  def clean(v):return None if pd.isna(v) else (0.0 if abs(float(v))<.05 else float(v))
@@ -826,7 +831,7 @@ with t9:
 
 with st.expander('Definitions and limitations'):
  st.markdown('''- RMT_TARGET = RMT_OE × 0.86 for North CPS1–5, × 0.90 for South CPS6–7 by default. PWRI follows source CPS. Factors are editable.
-- Well constraint = min(0, Well Capacity − RMT+OE) per well. MF/CPS shortfalls use respective physical limits; CPS counted once.
+- Well gap (Gap Table) = Agreed target − demand basis (RMT_OE or RMT Net) per manifold; it equals Gap 1 in the Gap Bridge. MF/CPS shortfalls use respective physical limits; CPS counted once.
 - Flying Bricks: RMT+OE → agreed target → manifold → CPS → Final IIC. Shared facility allocations to reservoirs/manifolds are diagnostic.
 - Maps use local X/Y coordinates unless a verified CRS is provided. Geographic basemap requires internet access in the running Streamlit environment.
 - Gap-only filter hides zero-gap wells; the CPS stars and panel outlines remain. Contours are interpolated, not measured saturation.
