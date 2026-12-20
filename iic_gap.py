@@ -65,15 +65,18 @@ def load_iic(blob):
  return d,pd.DataFrame(caps,columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
 def add_targets(w,north,south):
  d=w.copy();f=np.where(d.CPS.isin(['CPS6','CPS7']),south,north);d['RMT_TARGET']=d.RMT_OE*f;d['RMT']=d.RMT_OE*f;return d
-def gap_table(w,caps):
- d=w.copy();d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.RMT_OE)
- m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
+def gap_table(w,caps,basis='RMT_OE'):
+ """basis = demand column the 'to RMT' gaps are measured against: 'RMT_OE' or 'RMT' (RMT Net = RMT_TARGET).
+ Column names (WELL_GAP, MF_GAP_RMT, CPS_GAP_RMT) are kept so every other tab keeps working."""
+ d=w.copy();d['DEMAND']=d[basis];d['WELL_GAP']=np.minimum(0,d.WELL_CAPACITY-d.DEMAND)+0.0
+ m=d.groupby(['System','Facility Manifold'],as_index=False).agg(RMT_OE=('RMT_OE','sum'),RMT=('RMT','sum'),RMT_TARGET=('RMT_TARGET','sum'),DEMAND=('DEMAND','sum'),WELL_CAPACITY=('WELL_CAPACITY','sum'),AGREED_TARGET=('AGREED_TARGET','sum'),WELL_GAP=('WELL_GAP','sum')).rename(columns={'System':'CPS','Facility Manifold':'Manifold'})
  lim=caps.groupby(['CPS','Manifold'],as_index=False).agg({'MF Capacity':'max','CPS Capacity':'max'}) if len(caps) else pd.DataFrame(columns=['CPS','Manifold','MF Capacity','CPS Capacity'])
  m=m.merge(lim,on=['CPS','Manifold'],how='left',validate='one_to_one').rename(columns={'MF Capacity':'MF_CAPACITY','CPS Capacity':'CPS_CAPACITY'})
- m['MF_RATE']=np.minimum(m.AGREED_TARGET,m.MF_CAPACITY.fillna(np.inf));m['MF_GAP_AGREED']=-np.maximum(0,m.AGREED_TARGET-m.MF_CAPACITY.fillna(np.inf));m['MF_GAP_RMT']=-np.maximum(0,m.RMT_OE-m.MF_CAPACITY.fillna(np.inf))
- c=m.groupby('CPS',as_index=False).agg(available=('MF_RATE','sum'),agreed=('AGREED_TARGET','sum'),target=('RMT_OE','sum'))
+ # "+0.0" turns IEEE negative zero (-0.0) into 0.0, so tables never show "-0.0".
+ m['MF_RATE']=np.minimum(m.AGREED_TARGET,m.MF_CAPACITY.fillna(np.inf));m['MF_GAP_AGREED']=-np.maximum(0,m.AGREED_TARGET-m.MF_CAPACITY.fillna(np.inf))+0.0;m['MF_GAP_RMT']=-np.maximum(0,m.DEMAND-m.MF_CAPACITY.fillna(np.inf))+0.0
+ c=m.groupby('CPS',as_index=False).agg(available=('MF_RATE','sum'),agreed=('AGREED_TARGET','sum'),target=('DEMAND','sum'))
  c=c.merge(lim.groupby('CPS',as_index=False)['CPS Capacity'].max().rename(columns={'CPS Capacity':'CPS_CAPACITY'}),on='CPS',how='left')
- c['CPS_RATE']=np.minimum(c.available,c.CPS_CAPACITY.fillna(np.inf));c['CPS_GAP_AGREED']=-np.maximum(0,c.agreed-c.CPS_CAPACITY.fillna(np.inf));c['CPS_GAP_RMT']=-np.maximum(0,c.target-c.CPS_CAPACITY.fillna(np.inf))
+ c['CPS_RATE']=np.minimum(c.available,c.CPS_CAPACITY.fillna(np.inf));c['CPS_GAP_AGREED']=-np.maximum(0,c.agreed-c.CPS_CAPACITY.fillna(np.inf))+0.0;c['CPS_GAP_RMT']=-np.maximum(0,c.target-c.CPS_CAPACITY.fillna(np.inf))+0.0
  m=m.drop(columns='CPS_CAPACITY').merge(c[['CPS','CPS_CAPACITY','CPS_RATE','CPS_GAP_AGREED','CPS_GAP_RMT']],on='CPS',how='left');m['IIC']=m.CPS_RATE
  order={name:i for i,(_,_,name) in enumerate(GROUPS)};m['_order']=m.CPS.map(order).fillna(100)
  return m.sort_values(['_order','Manifold']).drop(columns='_order').reset_index(drop=True)
@@ -89,50 +92,142 @@ def heat(v):
  if v<=-25:return '#C46232'
  if v<=-8:return '#F2C55D'
  return '#E4F0DD'
-def html_gap(g,label,font,size):
- t=total(g);css=f'<style>body{{font-family:{font},sans-serif}}.wrap{{overflow-x:auto}}table{{border-collapse:collapse;min-width:1500px;width:100%;font-size:{size}px}}th,td{{border:1px solid #aaa;padding:6px;text-align:right}}th{{text-align:center}}.end td{{border-bottom:2px solid #333}}.total td{{font-weight:bold;border-top:3px solid #333}}</style>'
- def cell(v,span=1,color=None,text=False):return '<td'+(f' rowspan="{span}"' if span>1 else '')+(f' style="background:{color}"' if color else '')+'>'+(escape(str(v)) if text else ('' if pd.isna(v) else f'{v:,.1f}'))+'</td>'
- top='<tr><th colspan="2"></th><th colspan="2">RESERVOIR</th><th colspan="2">WELL</th><th colspan="2">MANIFOLD</th><th colspan="2">CPS</th><th>FINAL INJ</th><th colspan="6">Capacity Gap_TABLE</th></tr>'
- labels=['CPS','Manifold','RMT_TARGET','RMT_OE','WELL_CAPACITY','AGREED_TARGET','Maximum Manifold Capacity','Manifold Injection Rate','Maximum CPS Capacity','CPS Injection Rate','IIC','High Gap','Well Constraint to RMT+OE','MF Shortfall to Agreed','MF Shortfall to RMT+OE','CPS Shortfall to Agreed','CPS Shortfall to RMT+OE']
- top+='<tr>'+''.join('<th>'+x+'</th>' for x in labels)+'</tr>';rows=''
- for cps,part in g.groupby('CPS',sort=False):
+GAP_COLS=['WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT','CPS_GAP_AGREED','CPS_GAP_RMT']
+def basis_names(basis):
+ """basis: 'RMT_OE' or 'RMT Net' -> (short label, demand column in the gap table)."""
+ return ('RMT Net','RMT_TARGET') if basis=='RMT Net' else ('RMT+OE','RMT_OE')
+def gap_severity(v):
+ """(bar colour, css class) for a negative gap; None when there is no gap."""
+ if pd.isna(v) or v>-0.05:return None
+ if v<=-25:return ('#D64541','high')
+ if v<=-8:return ('#F0A23B','med')
+ return ('#F5D271','low')
+def html_gap(g,label,font,size,basis='RMT_OE'):
+ bl,dcol=basis_names(basis);t=total(g)
+ mx={k:max(1e-6,float((-g[k]).clip(lower=0).max())) for k in GAP_COLS}
+ def num(v):
+  if pd.isna(v):return '<span class="na">–</span>'
+  if abs(v)<.05:return '<span class="zero">0.0</span>'
+  return f'{v:,.1f}'
+ def td(v,cls='',span=1,raw=None):
+  return '<td'+(f' rowspan="{span}"' if span>1 else '')+(f' class="{cls}"' if cls else '')+'>'+(raw if raw is not None else num(v))+'</td>'
+ def gtd(v,k,span=1,cls=''):
+  s=gap_severity(v)
+  if not s:return td(v,('gap '+cls).strip(),span)
+  col,lvl=s;p=min(100,100*abs(v)/mx[k])
+  return '<td'+(f' rowspan="{span}"' if span>1 else '')+f' class="gap {lvl} {cls}" style="background:linear-gradient(to left,{col}66 {p:.0f}%,transparent {p:.0f}%)">{num(v)}</td>'
+ tag='<span class="tag">Δ basis</span>'
+ groups=[('',2,'g0'),('RESERVOIR DEMAND',2,'gres'),('WELL',2,'gwell'),('MANIFOLD',2,'gmf'),('CPS',2,'gcps'),('FINAL',1,'gfin'),(f'CAPACITY GAP &nbsp;·&nbsp; Δ vs {bl}',6,'ggap')]
+ cols=[('CPS','c0 l'),('Manifold','c0 l'),
+  ('RMT Net<small>RMT_TARGET</small>'+(tag if dcol=='RMT_TARGET' else ''),'cres sep'+(' basis' if dcol=='RMT_TARGET' else '')),
+  ('RMT + OE<small>RMT_OE</small>'+(tag if dcol=='RMT_OE' else ''),'cres'+(' basis' if dcol=='RMT_OE' else '')),
+  ('Well<br>capacity','cwell sep'),('Agreed<br>target','cwell'),('Max manifold<br>capacity','cmf sep'),('Manifold<br>inj. rate','cmf'),
+  ('Max CPS<br>capacity','ccps sep'),('CPS<br>inj. rate','ccps'),('IIC','cfin sep'),('High<br>gap','cgap sep'),
+  (f'Well constraint<br>to {bl}','cgap'),('MF shortfall<br>to Agreed','cgap'),(f'MF shortfall<br>to {bl}','cgap'),('CPS shortfall<br>to Agreed','cgap'),(f'CPS shortfall<br>to {bl}','cgap')]
+ head='<tr class="grp">'+''.join(f'<th colspan="{n}" class="{c}">{x}</th>' for x,n,c in groups)+'</tr>'
+ head+='<tr class="cols">'+''.join(f'<th class="{c}">{x}</th>' for x,c in cols)+'</tr>'
+ b=lambda k:' basis' if k==dcol else ''
+ rows=''
+ for ci,(cps,part) in enumerate(g.groupby('CPS',sort=False)):
   n=len(part)
   for i,(_,r) in enumerate(part.iterrows()):
-   line=cell(cps,n,text=True) if i==0 else ''
-   line+=cell(r.Manifold,text=True)+''.join(cell(r[k]) for k in ['RMT_TARGET','RMT_OE','WELL_CAPACITY','AGREED_TARGET','MF_CAPACITY','MF_RATE'])
-   if i==0:line+=''.join(cell(r[k],n) for k in ['CPS_CAPACITY','CPS_RATE','IIC'])
-   line+=cell('HIGH' if r.WELL_GAP<-10 else '',text=True)
-   line+=''.join(cell(r[k],color=heat(r[k])) for k in ['WELL_GAP','MF_GAP_AGREED','MF_GAP_RMT'])
-   if i==0:line+=''.join(cell(r[k],n,heat(r[k])) for k in ['CPS_GAP_AGREED','CPS_GAP_RMT'])
-   rows+='<tr'+(' class="end"' if i==n-1 else '')+'>'+line+'</tr>'
- vals=['TOTAL','',t['RMT_TARGET'],t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_CAPACITY'],t['MF_RATE'],t['CPS_CAPACITY'],t['CPS_RATE'],t['IIC'],'',t['WELL_GAP'],t['MF_GAP_AGREED'],t['MF_GAP_RMT'],t['CPS_GAP_AGREED'],t['CPS_GAP_RMT']]
- rows+='<tr class="total">'+''.join(cell(v,text=i in (0,1,11)) for i,v in enumerate(vals))+'</tr>'
- return css+'<h3>Gap analysis '+escape(label)+' — mbd</h3><div class="wrap"><table><thead>'+top+'</thead><tbody>'+rows+'</tbody></table></div>'
-def export_excel(g,w,caps):
+   line=td(None,'cps l',n,escape(str(cps))) if i==0 else ''
+   line+=td(None,'mf l',raw=escape(str(r.Manifold)))
+   line+=td(r.RMT_TARGET,'sep'+b('RMT_TARGET'))+td(r.RMT_OE,b('RMT_OE').strip())
+   line+=td(r.WELL_CAPACITY,'sep')+td(r.AGREED_TARGET)+td(r.MF_CAPACITY,'sep cap')+td(r.MF_RATE)
+   if i==0:line+=td(r.CPS_CAPACITY,'sep cap grpc',n)+td(r.CPS_RATE,'grpc',n)+td(r.IIC,'sep iic grpc',n)
+   line+=td(None,'sep ctr',raw='<span class="badge">HIGH</span>' if r.WELL_GAP<-10 else '')
+   line+=gtd(r.WELL_GAP,'WELL_GAP')+gtd(r.MF_GAP_AGREED,'MF_GAP_AGREED')+gtd(r.MF_GAP_RMT,'MF_GAP_RMT')
+   if i==0:line+=gtd(r.CPS_GAP_AGREED,'CPS_GAP_AGREED',n,'grpc')+gtd(r.CPS_GAP_RMT,'CPS_GAP_RMT',n,'grpc')
+   rows+='<tr class="'+('alt ' if ci%2 else '')+('end' if i==n-1 else '')+'">'+line+'</tr>'
+ tv=['TOTAL','',t['RMT_TARGET'],t['RMT_OE'],t['WELL_CAPACITY'],t['AGREED_TARGET'],t['MF_CAPACITY'],t['MF_RATE'],t['CPS_CAPACITY'],t['CPS_RATE'],t['IIC'],'',t['WELL_GAP'],t['MF_GAP_AGREED'],t['MF_GAP_RMT'],t['CPS_GAP_AGREED'],t['CPS_GAP_RMT']]
+ rows+='<tr class="total">'+''.join(td(None,'l',raw=v) if i in (0,1,11) else td(v,('sep' if i in (2,4,6,8,10) else '')+(' tg' if i>=12 else '')) for i,v in enumerate(tv))+'</tr>'
+ demand=t[dcol];final=t['IIC'];gap=demand-final;pct=100*gap/demand if demand else 0
+ kpis=[(f'{bl} demand',f'{demand:,.1f}','mbd · Δ basis'),('Agreed target',f'{t["AGREED_TARGET"]:,.1f}',f'{100*t["AGREED_TARGET"]/demand if demand else 0:.1f}% of {bl}'),
+  ('Final IIC',f'{final:,.1f}',f'{100*final/demand if demand else 0:.1f}% of {bl}'),('Total gap to IIC',f'{gap:,.1f}',f'{pct:.1f}% of {bl}'),
+  (f'Well constraint vs {bl}',f'{t["WELL_GAP"]:,.1f}','sum of manifold rows'),(f'CPS shortfall vs {bl}',f'{t["CPS_GAP_RMT"]:,.1f}','each CPS counted once')]
+ kp='<div class="kpis">'+''.join(f'<div class="kpi{" warn" if j==3 else ""}"><div class="l">{a}</div><div class="v">{v}</div><div class="s">{s}</div></div>' for j,(a,v,s) in enumerate(kpis))+'</div>'
+ legend=('<div class="legend"><span><i style="background:#F5D27199"></i>Low (&lt; 8)</span><span><i style="background:#F0A23B99"></i>Medium (8–25)</span>'
+  '<span><i style="background:#D6454199"></i>High (≥ 25 mbd)</span><span><span class="badge">HIGH</span> well constraint &gt; 10 mbd</span>'
+  f'<span class="note">Bar length = gap relative to the largest in its column. Gaps are capacity − {bl}; Agreed columns do not depend on the basis.</span></div>')
+ css=f'''<style>
+*{{box-sizing:border-box}}body{{margin:0;font-family:{font},'Segoe UI',sans-serif;font-size:{size}px;color:#1C2B3A;background:#fff}}
+.card{{border:1px solid #D9E2EC;border-radius:14px;overflow:hidden;box-shadow:0 4px 18px rgba(20,50,80,.08);margin:4px}}
+.hdr{{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 20px;background:linear-gradient(100deg,#12304D,#1F5A8A);color:#fff}}
+.hdr h3{{margin:0;font-size:1.3em;font-weight:700;letter-spacing:.01em}}.hdr .sub{{opacity:.75;font-size:.85em;margin-top:2px}}
+.pill{{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.3);padding:5px 12px;border-radius:999px;font-size:.85em;white-space:nowrap}}.pill b{{color:#FFD58A}}
+.kpis{{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;padding:14px 20px;background:#F5F8FB;border-bottom:1px solid #E1E8EF}}
+.kpi{{background:#fff;border:1px solid #E1E8EF;border-left:4px solid #2F6FB5;border-radius:10px;padding:9px 12px}}.kpi.warn{{border-left-color:#D64541}}
+.kpi .l{{font-size:.72em;text-transform:uppercase;letter-spacing:.06em;color:#5C6E80}}.kpi .v{{font-size:1.45em;font-weight:700;color:#12304D;font-variant-numeric:tabular-nums}}.kpi.warn .v{{color:#B5302C}}.kpi .s{{font-size:.75em;color:#7A8A9A}}
+.wrap{{overflow:auto;max-height:calc(100vh - 230px);min-height:300px}}
+table{{border-collapse:separate;border-spacing:0;width:100%;min-width:1550px;font-variant-numeric:tabular-nums}}
+th{{position:sticky;z-index:3;font-weight:600;text-align:center;padding:6px 8px}}
+tr.grp th{{top:0;height:30px;color:#fff;font-size:.78em;letter-spacing:.09em}}
+tr.cols th{{top:30px;font-size:.8em;line-height:1.25;color:#22384F;border-bottom:2px solid #B9C8D8;vertical-align:bottom;padding:8px 8px}}
+th small{{display:block;font-size:.8em;font-weight:400;color:#6A7D90}}
+.g0{{background:#12304D}}.gres{{background:#2F6FB5}}.gwell{{background:#13817F}}.gmf{{background:#6A54A0}}.gcps{{background:#2E4790}}.gfin{{background:#0E9A6E}}.ggap{{background:#B5402F}}
+.c0{{background:#E9EEF4}}.cres{{background:#E6EFF9}}.cwell{{background:#E3F2F1}}.cmf{{background:#EEEAF6}}.ccps{{background:#E7EBF6}}.cfin{{background:#E2F4EC}}.cgap{{background:#FBEAE6}}
+th.basis{{background:#FFF1CC;color:#5A4000}}.tag{{display:block;margin:4px auto 0;width:max-content;font-size:.72em;font-weight:700;color:#fff;background:#E0A100;border-radius:999px;padding:1px 7px}}
+td{{padding:7px 10px;text-align:right;border-bottom:1px solid #E6ECF2;white-space:nowrap}}
+td.l{{text-align:left}}td.ctr{{text-align:center}}.sep{{border-left:2px solid #D3DEE9}}
+tr.alt td{{background-color:#FAFCFE}}tr.end td{{border-bottom:2px solid #9FB3C8}}
+tbody tr:hover td:not(.grpc){{background-color:#EEF5FC}}
+td.cps{{font-weight:700;color:#12304D;background:#F1F5F9!important;border-left:4px solid #2F6FB5;vertical-align:middle}}
+td.mf{{font-weight:600;color:#3A4E63}}td.grpc{{vertical-align:middle;background-color:#FBFCFD}}
+td.basis{{background-color:#FFF8E5!important;font-weight:600}}td.iic{{font-weight:700;color:#0B7A55;background-color:#F0FAF5!important}}td.cap{{color:#55687B}}
+td.gap{{font-weight:500}}td.gap.low{{color:#6E5600}}td.gap.med{{color:#7A3E00;font-weight:600}}td.gap.high{{color:#8F1712;font-weight:700}}
+.zero{{color:#A9B6C3}}.na{{color:#C3CDD7}}
+.badge{{display:inline-block;background:#D64541;color:#fff;font-size:.72em;font-weight:700;letter-spacing:.06em;padding:2px 8px;border-radius:999px}}
+tr.total td{{position:sticky;bottom:0;z-index:2;background:#12304D!important;color:#fff;font-weight:700;border-top:2px solid #0A1E31;padding:10px}}tr.total td.tg{{color:#FFB3A6}}tr.total .zero{{color:#8FA5BA}}
+.legend{{display:flex;flex-wrap:wrap;gap:16px;align-items:center;padding:10px 20px;font-size:.82em;color:#4A5D70;background:#F5F8FB;border-top:1px solid #E1E8EF}}
+.legend i{{display:inline-block;width:22px;height:11px;border-radius:3px;margin-right:6px;vertical-align:middle}}.legend .note{{color:#7A8A9A}}
+</style>'''
+ body=(f'<div class="card"><div class="hdr"><div><h3>Capacity Gap Analysis · {escape(label)}</h3><div class="sub">Well → Manifold → CPS · all rates in mbd</div></div>'
+  f'<div class="pill">Δ measured vs <b>{bl}</b></div></div>{kp}<div class="wrap"><table><thead>{head}</thead><tbody>{rows}</tbody></table></div>{legend}</div>')
+ return f'<!DOCTYPE html><html><head><meta charset="utf-8"><title>IIC Gap Table {escape(label)}</title>{css}</head><body>{body}</body></html>'
+def export_excel(g,w,caps,basis='RMT_OE'):
+ bl,dcol=basis_names(basis)
+ head={'CPS':'CPS','Manifold':'Manifold','RMT_OE':'RMT + OE\n(RMT_OE)','RMT_TARGET':'RMT Net\n(RMT_TARGET)','WELL_CAPACITY':'Well capacity','AGREED_TARGET':'Agreed target',
+  'MF_CAPACITY':'Max manifold capacity','MF_RATE':'Manifold injection rate','CPS_CAPACITY':'Max CPS capacity','CPS_RATE':'CPS injection rate','IIC':'IIC',
+  'WELL_GAP':f'Well constraint to {bl}','MF_GAP_AGREED':'MF shortfall to Agreed','MF_GAP_RMT':f'MF shortfall to {bl}','CPS_GAP_AGREED':'CPS shortfall to Agreed','CPS_GAP_RMT':f'CPS shortfall to {bl}'}
+ def xl_heat(v):
+  s=gap_severity(v);return 'FFFFFF' if not s else {'low':'FCEFC7','med':'F8D49A','high':'EFA7A2'}[s[1]]
+ def clean(v):return None if pd.isna(v) else (0.0 if abs(float(v))<.05 else float(v))
  wb=Workbook();ws=wb.active;ws.title='Capacity Gap TABLE'
- for a,b,title in [(1,2,''),(3,4,'RESERVOIR'),(5,6,'WELL'),(7,8,'MANIFOLD'),(9,10,'CPS'),(11,11,'FINAL_INJ'),(12,16,'Capacity Gap_TABLE')]:
+ white=Font(bold=True,color='FFFFFF');ctr=Alignment(horizontal='center',vertical='center',wrap_text=True)
+ for a,b,title,col in [(1,2,'','12304D'),(3,4,'RESERVOIR DEMAND','2F6FB5'),(5,6,'WELL','13817F'),(7,8,'MANIFOLD','6A54A0'),(9,10,'CPS','2E4790'),(11,11,'FINAL','0E9A6E'),(12,16,f'CAPACITY GAP · Δ vs {bl}','B5402F')]:
   if a!=b:ws.merge_cells(start_row=1,start_column=a,end_row=1,end_column=b)
   ws.cell(1,a,title)
- for j,h in enumerate(DETAIL,1):ws.cell(2,j,h);ws.cell(2,j).alignment=Alignment(wrap_text=True,horizontal='center')
- ws.row_dimensions[2].height=55
+  for j in range(a,b+1):ws.cell(1,j).fill=PatternFill('solid',fgColor=col);ws.cell(1,j).font=white;ws.cell(1,j).alignment=ctr
+ ws.row_dimensions[1].height=24
+ for j,h in enumerate(DETAIL,1):
+  c=ws.cell(2,j,head[h]+(' ★ Δ basis' if h==dcol else ''));c.alignment=ctr;c.font=Font(bold=True,color='22384F')
+  c.fill=PatternFill('solid',fgColor='FFF1CC' if h==dcol else ('FBEAE6' if j>=12 else 'EEF3F8'))
+ ws.row_dimensions[2].height=48
  for i,(_,r) in enumerate(visible(g).iterrows(),3):
   for j,k in enumerate(DETAIL,1):
-   v=r[k];cell=ws.cell(i,j,None if pd.isna(v) else (str(v) if j<=2 else float(v)))
-   if j>=12:cell.fill=PatternFill('solid',fgColor=heat(v).replace('#',''))
+   v=r[k];cell=ws.cell(i,j,None if pd.isna(v) else (str(v) if j<=2 else clean(v)))
+   cell.alignment=Alignment(vertical='center',horizontal='left' if j<=2 else 'right')
+   if j==1:cell.font=Font(bold=True,color='12304D')
+   if j>=12:cell.fill=PatternFill('solid',fgColor=xl_heat(v))
+   elif k==dcol:cell.fill=PatternFill('solid',fgColor='FFF8E5')
+   elif k=='IIC':cell.fill=PatternFill('solid',fgColor='F0FAF5');cell.font=Font(bold=True,color='0B7A55')
    if j>2:cell.number_format='#,##0.0;[Red]-#,##0.0;0.0'
  for _,ids in g.groupby('CPS',sort=False).groups.items():
   first=min(ids)+3;last=max(ids)+3
   if last>first:
    for j in [1,9,10,11,15,16]:ws.merge_cells(start_row=first,start_column=j,end_row=last,end_column=j)
- end=len(g)+3;ws.cell(end,1,'TOTAL');ws.merge_cells(start_row=end,start_column=1,end_row=end,end_column=2)
- for j,k in enumerate(DETAIL[2:],3):ws.cell(end,j,float(total(g)[k]))
- thin=Side(style='thin',color='666666')
- for row in ws:
+ end=len(g)+3;ws.cell(end,1,'TOTAL');ws.merge_cells(start_row=end,start_column=1,end_row=end,end_column=2);tt=total(g)
+ for j,k in enumerate(DETAIL[2:],3):c=ws.cell(end,j,clean(tt[k]));c.number_format='#,##0.0;-#,##0.0;0.0'
+ for j in range(1,17):ws.cell(end,j).fill=PatternFill('solid',fgColor='12304D');ws.cell(end,j).font=Font(bold=True,color='FFB3A6' if j>=12 else 'FFFFFF')
+ thin=Side(style='thin',color='C9D4DF')
+ for row in ws.iter_rows(min_row=2,max_row=end):
   for c in row:c.border=Border(left=thin,right=thin,top=thin,bottom=thin)
- for j in range(1,17):ws.column_dimensions[get_column_letter(j)].width=20 if j>=12 else 16
+ for j in range(1,17):ws.column_dimensions[get_column_letter(j)].width=19 if j>=12 else (11 if j<=2 else 14)
  ws.freeze_panes='C3'
  for name,frame in [('Well Data',w),('Capacity Inputs',caps)]:
   sh=wb.create_sheet(name);sh.append(list(frame.columns))
+  for c in sh[1]:c.font=Font(bold=True,color='FFFFFF');c.fill=PatternFill('solid',fgColor='12304D')
   for row in frame.itertuples(index=False,name=None):sh.append([None if pd.isna(v) else v for v in row])
   sh.freeze_panes='A2'
  out=io.BytesIO();wb.save(out);return out.getvalue()
@@ -524,10 +619,17 @@ if g.MF_CAPACITY.isna().any() or g.CPS_CAPACITY.isna().any():st.warning('Some fa
 for col,(name,val) in zip(st.columns(5),[('RMT + OE',t['RMT_OE']),('RMT target',t['RMT_TARGET']),('Well capacity',t['WELL_CAPACITY']),('Agreed target',t['AGREED_TARGET']),('Final IIC',t['IIC'])]):col.metric(name,f'{val:,.1f} mbd')
 t1,t10,t2,t3,t4,t5,t6,t7,t8,t9=st.tabs(['📋 Capacity Gap TABLE','🧩 Gap Bridge','🧱 Flying Bricks','📊 Bottleneck Explorer','🔎 Well Explorer','🔥 Gap Heatmap','🟩 Well Treemap','🗺️ Maps','🔗 Well Connection','🗺️🔗 Connection + Map'])
 with t1:
- label=st.text_input('Gap analysis date',value='2027-12-31');h=html_gap(g,label,font,size);components.html(h,height=min(1100,180+len(g)*38),scrolling=True)
- st.download_button('⬇ HTML Gap Table',h,file_name='IIC_Gap_Table.html',mime='text/html')
- st.download_button('⬇ Excel Gap Table',export_excel(g,d,caps),file_name='IIC_Capacity_Gap_TABLE.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
- st.caption(f'RMT_TARGET = RMT_OE × {north:.2f} (CPS1–5), × {south:.2f} (CPS6–7). PWRI follows source CPS.')
+ tb1,tb2=st.columns([2,1])
+ tbl_basis=tb1.radio('Δ (gap) basis — capacity gaps measured against',['RMT_OE','RMT Net'],horizontal=True,key='tbl_basis',
+  help='RMT_OE: gaps vs RMT + OE (Net + catch-up). RMT Net: gaps vs RMT_TARGET (RMT_OE × North/South factor). Agreed-target columns do not change.')
+ label=tb2.text_input('Gap analysis date',value='2027-12-31')
+ gt_tbl=gap_table(d,caps,'RMT' if tbl_basis=='RMT Net' else 'RMT_OE')
+ h=html_gap(gt_tbl,label,font,size,tbl_basis);components.html(h,height=min(1250,330+len(gt_tbl)*40),scrolling=True)
+ sfx='RMT_Net' if tbl_basis=='RMT Net' else 'RMT_OE'
+ dl1,dl2,_=st.columns([1,1,3])
+ dl1.download_button('⬇ HTML Gap Table',h,file_name=f'IIC_Gap_Table_{sfx}.html',mime='text/html')
+ dl2.download_button('⬇ Excel Gap Table',export_excel(gt_tbl,d,caps,tbl_basis),file_name=f'IIC_Capacity_Gap_TABLE_{sfx}.xlsx',mime='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+ st.caption(f'RMT Net (RMT_TARGET) = RMT_OE × {north:.2f} (CPS1–5), × {south:.2f} (CPS6–7). PWRI follows source CPS. The Δ basis selector here only affects this table and its downloads.')
 with t10:
  c1,c2=st.columns([1,1]);scope=c1.selectbox('Scope',['All IIC']+sorted(g.CPS.dropna().unique()),key='gb_scope');choice=c2.radio('Starting point',['RMT Net','RMT_OE','RMT Net + RMT_OE'],index=1,horizontal=True,key='gb_basis');basis='RMT_OE' if choice=='RMT_OE' else 'RMT';catchup=choice=='RMT Net + RMT_OE';label='RMT Net' if basis=='RMT' else 'RMT_OE'
  sc=None if scope=='All IIC' else scope;dd=g if sc is None else g[g.CPS==sc];gd,g1,g2,g3,gf=gap_chain(dd,basis);gt=gd-gf;gm=gd or 1
